@@ -69,7 +69,7 @@ process.on('uncaughtException',  e => console.error('🚨 UncaughtException:', e
 
 client.once('ready', async () => {
     console.log(`${client.user?.tag} Login Complete!`);
-    client.user?.setActivity('🌑夜の村を監視中 | /jinro', { type: ActivityType.Playing });
+    client.user?.setActivity('人狼ゲーム | /jinro で募集', { type: ActivityType.Playing });
 
     
     const commands = [
