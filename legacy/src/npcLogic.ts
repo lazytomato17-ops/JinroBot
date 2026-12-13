@@ -182,6 +182,7 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
     // ==========================================
     // 3. ローラー＆ライン考察
     // ==========================================
+    const publicVotes = game.settings.voteTransparency === 'public' ? game.voteLog ?? [] : [];
     const chatCounts: Record<string, number> = {};
     game.chatLog?.filter(l => l.day === game.dayCount).forEach(l => {
         chatCounts[l.id] = (chatCounts[l.id] || 0) + 1;
@@ -192,7 +193,7 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
         const chatCount = chatCounts[id] || 0;
 
         let hasGoodVote = false;
-        for (const log of game.voteLog || []) {
+        for (const log of publicVotes) {
             const myVote = log.votes[id];
             if (myVote && (liars.has(myVote) || confirmedBlacks.has(myVote))) {
                 hasGoodVote = true;
@@ -240,32 +241,29 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
     // ==========================================
     // 4. 過去の投票ログからの私怨＆論理
     // ==========================================
-    const isPublicVote = game.settings.voteTransparency === 'public' || (game.voteLog && game.voteLog.length > 0);
-    if (isPublicVote) {
+    const lastLog = publicVotes.at(-1);
+    if (lastLog) {
         const suspects = new Set(liars);
         confirmedBlacks.forEach(b => suspects.add(b));
 
-        const lastLog = game.voteLog ? game.voteLog[game.voteLog.length - 1] : null;
-        if (lastLog) {
-            for (const p of others) {
-                const id = p.id;
-                // 黒確定に投票しなかった奴を疑う（ライン考察）
-                if (suspects.size > 0) {
-                    const votedFor = lastLog.votes[id];
-                    if (votedFor && !suspects.has(votedFor)) {
-                        if (scores[id] !== undefined && scores[id] < 1000.0) {
-                            scores[id] += 40.0 * traitVals.logical;
-                            if (reasons[id] === "gray") reasons[id] = "line_defense";
-                        }
+        for (const p of others) {
+            const id = p.id;
+            // 黒確定に投票しなかった奴を疑う（ライン考察）
+            if (suspects.size > 0) {
+                const votedFor = lastLog.votes[id];
+                if (votedFor && !suspects.has(votedFor)) {
+                    if (scores[id] !== undefined && scores[id] < 1000.0) {
+                        scores[id] += 40.0 * traitVals.logical;
+                        if (reasons[id] === "gray") reasons[id] = "line_defense";
                     }
                 }
-                // 自分に投票した奴への私怨
-                const votedFor = lastLog.votes[id];
-                if (votedFor === npc.id) {
-                    if (scores[id] !== undefined) {
-                        scores[id] += 40.0 * traitVals.aggressive;
-                        if (reasons[id] === "gray") reasons[id] = "revenge";
-                    }
+            }
+            // 自分に投票した奴への私怨
+            const votedFor = lastLog.votes[id];
+            if (votedFor === npc.id) {
+                if (scores[id] !== undefined) {
+                    scores[id] += 40.0 * traitVals.aggressive;
+                    if (reasons[id] === "gray") reasons[id] = "revenge";
                 }
             }
         }

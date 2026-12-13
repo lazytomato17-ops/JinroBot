@@ -1,3 +1,5 @@
+import type { Player } from './types';
+
 // ============================================================
 // 🎮 gameConfig.ts
 // ゲーム内の「テキスト・タイミング・UI」を一元管理するファイル
@@ -97,7 +99,7 @@ export const UI = {
         tabDone:            '完了',
     },
     vote: {
-        skipButton:         'パス (投票しない)',
+        skipButton:         '処刑しない',
         dictatorButton:     '🗡️ 独裁', // ⚖️から変更
         rematchButton:      '🔁 再戦',
         resetButton:        'リセット',
@@ -162,7 +164,7 @@ export const MSG = {
         /** 投票済みエラー */
         alreadyVoted:       `投票済みです。`,
         /** 死者による投票エラー */
-        deadVoteError:      `あなたは死んでいます。`,
+        deadVoteError:      `投票できるのは生存中の参加者だけです。`,
         /** 投票結果タイトル */
         tallyTitle:         `📊 **投票結果**`,
         /** 処刑見送り */
@@ -170,7 +172,7 @@ export const MSG = {
         /** 同票処刑見送り */
         tieNoExecution:     `処刑見送り。夜へ向かいます。`,
         /** 同票 → 決選投票アナウンス */
-        tieRevote:          `⚖️ **最多得票者が複数います！決選投票を行います！**`,
+        tieRevote:          `⚖️ **同票のため、決選投票を行います。**`,
         /** ランダム処刑。変数: {name} */
         randomExecution:    `🎲 運命のダイスが振られ、**{name}** が選ばれました…`,
         /** 処刑実行アナウンス。変数: {name} */
@@ -209,7 +211,7 @@ export const MSG = {
             devotee:        `❤️‍🔥 **純愛者の指名**\n愛するプレイヤーを1人選んでください。`,
             fugitive:       `💨 **逃亡アクション**\n今夜、誰の家に泊まりに行きますか？`,
             wolfFirstNight: `🐺 初日は襲撃できません。(平和村設定)`,
-            wolfChat:       `🐺 **【襲撃指令について】**\n今夜の襲撃は**「🐺人狼の隠れ家」チャンネル**で行います。チャンネルへ移動して、早い者勝ちでボタンを押してください！`,
+            wolfChat:       `🐺 襲撃先は人狼のDMで選んでください。最初の1票で決まります。`,
             seer:           `🔮 **占い行動**\n対象を選択してください。`,
             sorcerer:       `👁️ **妖術アクション**\n正体を見抜く相手を選んでください。`,
             fakeSeer:       `🎭 **偽占いアクション**\n占い師を騙る場合、ターゲットを選んでください。`,
@@ -325,30 +327,10 @@ export const MSG = {
     // 🐺 人狼チャット
     // ─────────────────────────────────────
     wolfChat: {
-        /** 通信途絶アナウンス。変数: {name} */
-        kicked:             `💀 **{name}** の通信が途絶した…… (アクセス権剥奪)`,
-        /** 襲撃指令メッセージ */
-        killPrompt:         `🩸 **【襲撃指令】**\n早い者勝ちだ！今夜の獲物を1人選べ。(※分断者は不可)`,
-        /** 襲撃確定メッセージ。変数: {wolf} {target} */
-        killConfirmed:      `🩸 **【襲撃指令：完了】**\n**{wolf}** が **{target}** の喉笛に食らいついた！`,
-        /** 既に決定済み (ephemeral) */
-        killAlreadyChosen:  `既に今夜の獲物は決定している！`,
-        /** 権限なし (ephemeral) */
-        killNoAuth:         `お前には殺しの権限がない。黙って見ていろ。`,
-        /** 作戦指示盤タイトル */
-        controlPanel:       `⚙️ **【NPC作戦指示盤】**\nNPCの騙り方針や分断ターゲットを操作できます。（何度でも変更可能）`,
-        /** AI初夜ブリーフィングタイトル（AI軍師のみ） */
-        aiBriefingTitle:    `🤖 **AI軍師の初夜ブリーフィング**`,
-        /** 分断予約アラート。変数: {divider} {target} */
-        dividerAlert:       `🌀 **【分断予約アラート】**\n分断者 **{divider}** が、明日の朝 **{target}** を自分と同じセクターに隔離するようセットしたぞ……。`,
-        /** NPC作戦指示結果（占い師騙り）。変数: {name} */
-        stratClaimSeer:     `✅ **{name}** に **占い師** を騙るよう指示しました。`,
-        /** NPC作戦指示結果（霊能騙り）。変数: {name} */
-        stratClaimMedium:   `✅ **{name}** に **霊能者** を騙るよう指示しました。`,
-        /** NPC作戦指示結果（潜伏）。変数: {name} */
-        stratHide:          `✅ **{name}** に **潜伏** するよう指示しました。`,
-        /** 分断指示結果。変数: {npc} {target} */
-        stratDivide:        `🌀 **{npc}** に明日の朝 **{target}** を隔離するよう指示しました。`,
+        kicked:             `**{name}** が人狼の部屋から退出しました。`,
+        killConfirmed:      `**{wolf}** が襲撃先を **{target}** に決めました。`,
+        controlPanel:       `**NPCの作戦**　夜が明けるまで変更できます。`,
+        dividerAlert:       `明日は **{divider}** と **{target}** が同じ部屋になります。`,
     },
 
     // ─────────────────────────────────────
@@ -869,53 +851,37 @@ export function getDictatorCoMessage(pTone: string, targetName: string) {
     return msgs[pTone] || `「俺が独裁者だ！ ${targetName} を処刑する！」`;
 }
 
-export function getDivideReply(pTone: string, targetName: string) {
-    const msgs: Record<string, string> = {
-        aggressive: `「${targetName}だな！？絶対逃がさねぇ、俺の部屋に引きずり込んでやる！」`,
-        logical: `「承知しました。${targetName} の隔離が戦術的に有効と判断します。」`,
-        witty: `「ククッ…哀れな ${targetName}。今夜は俺と2人きりだ。」`,
-        serious: `「了解した。${targetName} を隔離し、情報を遮断する。」`,
-        cautious: `「わかった…${targetName} と2人なら、なんとかなるかな。」`,
-        sans: `「了解。${targetName} と一緒にサボらせてもらうぜ。」`,
-        jax: `「いいぜ！ ${targetName} を密室に閉じ込めてやろう！」`,
-        ninja: `「了解だってばよ！ ${targetName} を隔離するってばよ！」`,
-        chuuni: `「ククク…${targetName} を我が結界へと幽閉しよう。」`,
-        dio: `「WRYYYY！ ${targetName} をこのDIOの空間へ引きずり込んでやる！」`,
-        ryu: `「了解。今夜は ${targetName} を隔離しとくわ。」`
-    };
-    return msgs[pTone] || `「了解だ。今夜は ${targetName} を隔離するぜ。」`;
+export function getDivideReply(tone: string, targetName: string) {
+    if (tone === 'serious' || tone === 'logical') return `明日は${targetName}と同じ部屋にします。`;
+    if (tone === 'cautious' || tone === 'normal') return `じゃあ、${targetName}と同じ部屋にするね`;
+    return `了解、${targetName}はこっちに呼ぶよ`;
 }
 
-export function getRoleClaimReply(pTone: string, roleName: string) {
-    const msgs: Record<string, string> = {
-        aggressive: `「オラァ！俺が${roleName}として引っ掻き回してやんよ！」`,
-        logical: `「了解しました。私が${roleName}として振る舞うのが最適解ですね。」`,
-        witty: `「ククッ、御意。俺様の${roleName}の演技で、愚かな村人どもを騙してやろう。」`,
-        cautious: `「わかった…${roleName}だね。バレないように気をつけるよ。」`,
-        serious: `「承知した。我が${roleName}の任、全うしよう。」`,
-        sans: `「${roleName}ね。ま、適当にやるさ。」`,
-        jax: `「任せろ！ 俺の完璧な${roleName}の演技を見せてやるよ！」`,
-        ninja: `「オレが${roleName}をやるってばよ！ 騙してやるってばよ！」`,
-        chuuni: `「偽りの${roleName}を演じ、愚者どもを混沌へ導こう…。」`,
-        dio: `「このDIOが${roleName}を演じるのだ！ 猿どもなど簡単に騙せるわ！」`,
-        ryu: `「了解。俺は${roleName}で行くわ。」`
-    };
-    return msgs[pTone] || `「了解した。俺は${roleName}で行くぜ。」`;
+type WolfPlan = 'claim_seer' | 'claim_medium' | 'claim_hide';
+
+export function getRoleClaimReply(tone: string, plan: WolfPlan) {
+    const polite = tone === 'serious' || tone === 'logical';
+    const relaxed = ['witty', 'sans', 'jax', 'ryu'].includes(tone);
+    if (plan === 'claim_hide') {
+        if (polite) return '了解です。潜伏します。';
+        if (relaxed) return 'じゃ、潜っとく';
+        return 'わかった、潜伏するね';
+    }
+    const role = plan === 'claim_seer' ? '占い' : '霊能';
+    if (polite) return `では、${role}で出ます。`;
+    if (relaxed) return `おっけー、${role}いくわ`;
+    return `じゃあ${role}で出るね`;
 }
 
-export function getWolfBriefing(pTone: string, roleInfo: string) {
-    const msgs: Record<string, string> = {
-        aggressive: `「オラァ！夜が来たぜ！俺たちの獲物は誰にする！？役職は【${roleInfo}】らしいな、俺が暴れてやるよ！」`,
-        logical: `「夜になりましたね。この村の役職は【${roleInfo}】…セオリー通り、計画的に噛んでいきましょう。」`,
-        witty: `「ククッ…愚かな羊どもが眠りについたな。役職は【${roleInfo}】か。誰から血祭りにあげてやろうか？」`,
-        chuuni: `「深淵の時が来た…。獲物たちの役職は【${roleInfo}】…我が魔眼で、最初なる生贄を選別しようではないか。」`,
-        serious: `「夜だ。村の役職は【${roleInfo}】…油断せず、確実に一人ずつ始末しよう。」`,
-        cautious: `「夜になったね…役職は【${roleInfo}】か。騎士に守られなさそうな所から慎重に行こう。」`,
-        sans: `「夜だな。役職は【${roleInfo}】…ま、オイラは寝てるから適当に獲物決めといてくれ。」`,
-        jax: `「ショータイムだ！ 役職は【${roleInfo}】！ さあ、誰を一番面白く退場させる？」`,
-        ninja: `「夜が来たってばよ！ 役職は【${roleInfo}】！ 一気に倒すってばよ！」`,
-        dio: `「夜だ！ この村の役職は【${roleInfo}】…このDIOの糧となる光栄な獲物は誰だ！」`,
-        ryu: `「夜だな。役職は【${roleInfo}】か…変に動いてボロ出さないように、確実に噛んでいこうぜ。」`
-    };
-    return msgs[pTone] || `「夜が来たな。村の役職は【${roleInfo}】だ。今夜はどう動く？」`;
+export function getWolfBriefing(speaker: Player, canDiscussAttack: boolean, roles: string[]) {
+    const polite = speaker.personality === 'serious' || speaker.personality === 'logical';
+    if (!speaker.isHiding && speaker.isFakeSeer) {
+        return polite ? '占いで出てもいいですか？' : '占いで出るつもりだけど、ほかに出たい人いる？';
+    }
+    if (!speaker.isHiding && speaker.isFakeMedium) {
+        return polite ? '霊能で出る予定です。' : '霊能は自分が出るよ';
+    }
+    if (canDiscussAttack) return polite ? '今夜は誰を噛みますか？' : '自分は潜伏するね。今日どこ噛む？';
+    if (roles.includes('seer')) return polite ? '占いに出る人はいますか？' : '自分は潜るけど、誰か占い出る？';
+    return polite ? 'ひとまず潜伏します。' : 'とりあえず潜っとくね';
 }

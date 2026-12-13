@@ -71,7 +71,7 @@ export async function handleInteraction(interaction: any) {
     setTimeout(() => activeInteractions.delete(lockKey), 500);
 
     // phase.ts 側で処理する夜アクション系は早期リターン
-    const nightActionPrefixes = ['vote_', 'thief_', 'divine_', 'strategy_', 'fakeresult_', 'guard_', 'kill_', 'sorcery_', 'devotee_', 'god_', 'necro_', 'dictator_', 'assassinate_', 'open_night_dashboard', 'open_fake_seer_menu', 'back_to_dashboard', 'fakemedium_', 'npc_strat_', 'npc_div_', 'compass_'];
+    const nightActionPrefixes = ['vote_', 'thief_', 'divine_', 'strategy_', 'fakeresult_', 'guard_', 'kill_', 'sorcery_', 'devotee_', 'god_', 'necro_', 'dictator_', 'assassinate_', 'open_night_dashboard', 'open_fake_seer_menu', 'back_to_dashboard', 'fakemedium_', 'npc_strat_', 'npc_div_', 'compass_', 'cupid_select', 'divider_', 'fugitive_'];
     if (nightActionPrefixes.some(p => interaction.customId.startsWith(p))) return;
 
     let game: GameState;
@@ -279,24 +279,6 @@ export async function handleInteraction(interaction: any) {
                 game.evidence.push({ type: 'coroner_co', day: game.dayCount, from: currentPlayer.id, target: 'all', result: false, visible: true });
             }
             return;
-        }
-
-        // ── キューピッド ──────────────────────────────────────────
-        if (interaction.customId === 'cupid_select') {
-            if (game.dayCount !== 1) return interaction.reply({ content: '⚠️ キューピッドの能力は初日の夜にしか使えません！', ephemeral: true });
-            if (game.lovers?.length) return interaction.reply({ content: '⚠️ すでに恋人は選択済みです。', ephemeral: true });
-
-            const [id1, id2] = interaction.values;
-            if (!id1 || !id2 || interaction.values.length !== 2) return interaction.reply({ content: '2人選んでください。', ephemeral: true });
-
-            game.lovers = [id1, id2];
-            const p1 = game.players.find((p: Player) => p.id === id1);
-            const p2 = game.players.find((p: Player) => p.id === id2);
-            if (!p1 || !p2) return interaction.reply({ content: 'プレイヤーが見つかりませんでした。', ephemeral: true });
-
-            if (!p1.isNpc) p1.user?.send(`💘 恋人に選ばれました！相手: ${p2.name}`).catch(() => {});
-            if (!p2.isNpc) p2.user?.send(`💘 恋人に選ばれました！相手: ${p1.name}`).catch(() => {});
-            return interaction.update({ content: `💘 **カップル成立**: ${p1.name} と ${p2.name}`, components: [] });
         }
 
         // ── 募集中ロビー ──────────────────────────────────────────
@@ -645,7 +627,8 @@ async function startFirstNight(game: GameState) {
                     ...wolfTeamIds.map(id => ({ id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages] })),
                 ],
             });
-            await Messages.safeSend(game.wolfChannel, '🌑 **【秘匿通信回線：確立】**\nここは人狼と分断者のみがアクセスできる裏のチャンネルだ。死者は自動的に追放される。存分に陰謀を企てるがいい……。');
+            const firstNight = game.settings.firstNightPeace ? '初日は襲撃なしです。' : '';
+            await Messages.safeSend(game.wolfChannel, `🐺 **人狼の部屋**\n人狼と分断者で相談できます。${firstNight}襲撃先は人狼のDMで最初に選んだ相手に決まります。`);
         } catch (e) {
             console.error("人狼チャット作成エラー:", e);
         }
