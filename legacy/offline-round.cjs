@@ -215,3 +215,27 @@ test("a reset during DM delivery clears late buttons without restarting the game
   assert.equal(game.timers.length, 0);
   assert.equal(game.players[1].dm.posts.length, 0);
 });
+
+test("discussion lines resolve the target for all NPC voices and unknown reasons", () => {
+  const { GAYA_DICTIONARY, PERSONALITY_TONES, getDictatorCoMessage } = require("./dist/legacy/src/gameConfig.js");
+  const { getDynamicGayaPhrase } = require("./dist/legacy/src/messages.js");
+  const target = "タロウ$&";
+  for (const personality of [...PERSONALITY_TONES, "unknown"]) {
+    assert.ok(getDictatorCoMessage(personality, target).includes(target));
+    for (const reason of [...Object.keys(GAYA_DICTIONARY), "gray", "wolf_cut_ties"]) {
+      const targeted = !["day1", "neutral", "defensive"].includes(reason);
+      const line = getDynamicGayaPhrase(reason, personality, targeted ? target : null);
+      assert.ok(line.trim());
+      assert.equal(line.includes(target), targeted);
+      assert.doesNotMatch(line, /TARGET|\$\{t\}|undefined/);
+    }
+  }
+});
+
+test("local MVP text uses only the recorded reason, even when it is empty", async () => {
+  const { generateMvpComment } = require("./dist/legacy/src/aiUtils.js");
+  for (const reason of ["護衛に2回成功", "占いで黒判定", ""]) {
+    const comment = await generateMvpComment({ name: "A", role: "騎士", reason }, []);
+    assert.equal(comment, reason);
+  }
+});

@@ -4,7 +4,7 @@ import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelec
 import { ROLE_CATALOG, ROLE_SELECT_OPTIONS, getRoleDescription, getShortRoleName } from './roles';
 import * as DB from './db';
 import { GameState, Player } from './types';
-import { COLORS, UI, MSG, fill, PERSONALITY_TONES, GAYA_DICTIONARY } from './gameConfig';
+import { COLORS, UI, MSG, fill, discussionVoice, GAYA_DICTIONARY } from './gameConfig';
 
 // ============================================================
 // 参加者プログレスバー
@@ -291,7 +291,7 @@ export function createRoleCard(player: Player, alliesNames: string[], partnerNam
     descBlocks.push(getRoleDescription(player.role || ''));
 
     if (['人狼', '饒舌な人狼', '忍者'].includes(player.role || '')) {
-        const allyStr = alliesNames.length ? alliesNames.join(' / ') : 'なし（一匹狼）';
+        const allyStr = alliesNames.length ? alliesNames.join(' / ') : 'なし';
         descBlocks.push(`**【 仲間の人狼 】**\n${allyStr}`);
     } else if (player.role === '狂信者') {
         const allyStr = alliesNames.length ? alliesNames.join(' / ') : '不明';
@@ -299,7 +299,7 @@ export function createRoleCard(player: Player, alliesNames: string[], partnerNam
     }
 
     if (partnerName) {
-        descBlocks.push(`**【 運命の恋人 】**\nあなたの相手は **${partnerName}** です。\n相方が死ぬとあなたも後追い自殺します。`);
+        descBlocks.push(`**恋人**\n相手は **${partnerName}** です。どちらかが脱落すると、もう一人も脱落します。`);
     }
 
     return new EmbedBuilder()
@@ -313,21 +313,13 @@ export function createRoleCard(player: Player, alliesNames: string[], partnerNam
 // ============================================================
 // ゲーム中ガヤ発言ヘルパー
 // ============================================================
-const FALLBACK_TONE: Record<string, string[]> = {
-    attacking: ['${t}が怪しいんじゃないか？', '${t}の動き、どうも納得できないな。'],
-    defensive: ['俺を疑うなんてどうかしてるぜ！', 'ちょっと待ってくれ、俺じゃない！'],
-    neutral:   ['うーん、難しいな…', '誰が人狼なんだろうな。', '慎重に行こうぜ。']
-};
-
 export function getDynamicGayaPhrase(situation: string, personality = 'normal', targetName: string | null = null) {
-    const t = targetName || 'あの人';
-    
-    const typedDict = GAYA_DICTIONARY as Record<string, Record<string, string[]>>;
-    const toneData = typedDict[personality] || typedDict['normal'] || FALLBACK_TONE;
-    const phrases  = toneData[situation] || toneData['neutral'] || FALLBACK_TONE[situation] || FALLBACK_TONE['neutral'];
-    
-    const rawPhrase = phrases[Math.floor(Math.random() * phrases.length)];
-    return rawPhrase.replace('${t}', t);
+    const fallback = targetName ? 'attacking' : 'neutral';
+    const key = !targetName && !['day1', 'neutral', 'defensive'].includes(situation) ? fallback : situation;
+    const group = GAYA_DICTIONARY[key] ?? GAYA_DICTIONARY[fallback];
+    const lines = group[discussionVoice(personality)];
+    const template = lines[Math.floor(Math.random() * lines.length)];
+    return template.replaceAll('TARGET', () => targetName ?? '');
 }
 
 // ============================================================

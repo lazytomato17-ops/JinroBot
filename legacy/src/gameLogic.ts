@@ -10,13 +10,8 @@ import { generateGameSummary } from './aiUtils';
 import * as NPC from './npcLogic';
 import { GameState, Player } from './types';
 import * as Roles from './roles';
-import { TIMING } from './gameConfig';
+import { TIMING, MSG, PERSONALITY_TONES } from './gameConfig';
 
-// 14行目付近
-const PERSONALITIES = [
-    'aggressive', 'witty', 'serious', 'normal', 'sans', 'jax', 
-    'logical', 'cautious', 'ninja', 'chuuni', 'dio'
-];
 const activeInteractions = new Set<string>();
 const lobbyButtons = new Set(['game_start', 'join_leave', 'npc_add', 'npc_remove', 'lobby_cancel', 'open_settings', 'lobby_preset']);
 
@@ -212,7 +207,7 @@ export async function handleInteraction(interaction: any) {
                 if (game.dividedGroups) {
                     targetCh = game.dividedGroups.roomA.includes(currentPlayer.id) ? game.sectorAChannel : game.sectorBChannel;
                 }
-                const embed = new EmbedBuilder().setTitle('🔍 検死官の報告').setDescription(`**${currentPlayer.name}**: 「死者たちの本当の役職が判明した…！」\n\n${game.coronerReport}`).setColor(0x9B59B6);
+                const embed = new EmbedBuilder().setTitle('🔍 検死官の報告').setDescription(`**${currentPlayer.name}（検死官CO）**\n${game.coronerReport}`).setColor(0x9B59B6);
                 await Messages.safeSend(targetCh, { embeds: [embed] });
                 game.chatLog.push({ id: currentPlayer.id, name: currentPlayer.name, content: `検死結果公表`, day: game.dayCount });
                 game.evidence.push({ type: 'coroner_co', day: game.dayCount, from: currentPlayer.id, target: 'all', result: true, visible: true });
@@ -260,20 +255,20 @@ export async function handleInteraction(interaction: any) {
             }
 
             const deadPlayers = game.players.filter((p: Player) => !p.alive).slice(0, 5);
-            let fakeReport = "🔍 **検死レポート**\n昨晩の死者の正体は以下の通りです：\n";
+            let fakeReport = MSG.morning.coronerReportHeader;
             deadPlayers.forEach((dead: any, i: number) => {
                 fakeReport += `▪ **${dead.name}** ➔ **【${interaction.fields.getTextInputValue(`fake_role_${i}`).replace(/[【】\[\]\s]/g, '')}】**\n`;
             });
 
             await interaction.message.edit({ components: [] }).catch(() => {});
-            await interaction.reply({ content: '📢 指定した役職で、完璧な偽の検死結果を公表しました。', ephemeral: true });
+            await interaction.reply({ content: '📢 入力した内容で検死結果を公表しました。', ephemeral: true });
 
             if (game.channel) {
                 let targetCh = game.channel;
                 if (game.dividedGroups) {
                     targetCh = game.dividedGroups.roomA.includes(currentPlayer.id) ? game.sectorAChannel : game.sectorBChannel;
                 }
-                const embed = new EmbedBuilder().setTitle('🔍 検死官の報告').setDescription(`**${currentPlayer.name}**: 「死者たちの本当の役職が判明した…！」\n\n${fakeReport}`).setColor(0x9B59B6);
+                const embed = new EmbedBuilder().setTitle('🔍 検死官の報告').setDescription(`**${currentPlayer.name}（検死官CO）**\n${fakeReport}`).setColor(0x9B59B6);
                 await Messages.safeSend(targetCh, { embeds: [embed] });
                 game.chatLog.push({ id: currentPlayer.id, name: currentPlayer.name, content: `検死結果公表`, day: game.dayCount });
                 game.evidence.push({ type: 'coroner_co', day: game.dayCount, from: currentPlayer.id, target: 'all', result: false, visible: true });
@@ -497,7 +492,7 @@ async function prepareRoles(game: GameState): Promise<void> {
             user: null,
             name: `🤖NPC${i + 1}`,
             isNpc: true,
-            personality: PERSONALITIES[Math.floor(Math.random() * PERSONALITIES.length)],
+            personality: PERSONALITY_TONES[Math.floor(Math.random() * PERSONALITY_TONES.length)],
             settings: undefined,
         });
     }
