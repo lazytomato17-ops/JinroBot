@@ -1,5 +1,5 @@
 // src/phase.ts
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, StringSelectMenuBuilder, ChannelType, PermissionFlagsBits, EmbedBuilder, AttachmentBuilder } from 'discord.js';
+import { Message, ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType, StringSelectMenuBuilder, ChannelType, PermissionFlagsBits, EmbedBuilder, AttachmentBuilder } from 'discord.js';
 import * as Messages from './messages';
 import * as DB from './db';
 import * as AI from './aiUtils'; 
@@ -698,43 +698,50 @@ async function announceMediumResults(game: GameState) {
 }
 
 export async function startVotingPhase(game: GameState) {
-    const alivePlayers = game.players.filter((p: Player) => p.alive);
-    
-    let voteTargets = alivePlayers;
-    if (game.isRevote && game.revoteCandidates && game.revoteCandidates.length > 0) {
-        voteTargets = alivePlayers.filter((p: Player) => game.revoteCandidates!.includes(p.id));
-    }
+    if (game.state !== 'playing') return;
+    const alivePlayers = game.players.filter(p => p.alive);
+    const candidates = game.isRevote ? new Set(game.revoteCandidates) : null;
+    const voteTargets = alivePlayers.filter(p => !candidates || candidates.has(p.id));
+    const allowSkip = !candidates || candidates.has('skip');
+    const validTargets = new Set(voteTargets.map(p => p.id));
+    if (allowSkip) validTargets.add('skip');
 
     const rows = Messages.createButtonRows(voteTargets, 'vote');
-    if (!game.isRevote) {
-        const passRow = new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId('vote_skip').setLabel(UI.vote.skipButton).setStyle(ButtonStyle.Secondary));
-        const dictator = alivePlayers.find((p: Player) => p.role === '独裁者');
-        if (dictator && !game.hasDictatorUsedPower) {
+    if (allowSkip) {
+        const passRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder().setCustomId('vote_skip').setLabel(UI.vote.skipButton).setStyle(ButtonStyle.Secondary)
+        );
+        const dictator = alivePlayers.find(p => p.role === '独裁者');
+        if (!game.isRevote && dictator && !game.hasDictatorUsedPower) {
             passRow.addComponents(new ButtonBuilder().setCustomId('dictator_co').setLabel(UI.vote.dictatorButton).setStyle(ButtonStyle.Danger));
         }
         rows.push(passRow);
     }
-    
+
     const voteTimeLimit = game.isRevote ? TIMING.revoteTimeLimit : TIMING.voteTimeLimit;
-    const textMsg = fill(game.isRevote ? MSG.vote.revotePrompt : MSG.vote.prompt, { seconds: voteTimeLimit / 1000 });
+    const prompt = fill(game.isRevote ? MSG.vote.revotePrompt : MSG.vote.prompt, { seconds: voteTimeLimit / 1000 });
+    const textMsg = prompt + (game.settings.autoFinishVoting
+        ? '\n全員が投票すると締め切ります。それまでは変更できます。'
+        : '\n締め切りまで投票先を変更できます。');
     
     const votes: Record<string, string> = {};
     let votingFinished = false;
 
     const activeCollectors: any[] = [];
     game.players.filter((p: Player) => p.isNpc && p.alive).forEach((npc: any) => {
-        if (game.isRevote && game.revoteCandidates) {
-            votes[npc.id] = game.revoteCandidates![Math.floor(Math.random() * game.revoteCandidates!.length)];
+        if (game.isRevote) {
+            const options = [...validTargets].filter(id => id !== npc.id);
+            if (options.length) votes[npc.id] = options[Math.floor(Math.random() * options.length)];
             return;
         }
         const voteInfo = NPC.getNpcVoteTarget(npc, game);
         const targetId = typeof voteInfo === 'string' ? voteInfo : voteInfo.targetId;
-        votes[npc.id] = targetId || 'skip';
+        votes[npc.id] = validTargets.has(targetId) && targetId !== npc.id ? targetId : 'skip';
 
         // ==========================================
         // ★ NPC独裁者の能力発動ロジック（性格・確率対応）
         // ==========================================
-        if (npc.role === '独裁者' && !game.hasDictatorUsedPower && !game.isRevote && targetId !== 'skip') {
+        if (npc.role === '独裁者' && !game.hasDictatorUsedPower && !game.isRevote && votes[npc.id] !== 'skip') {
             const pTone = npc.personality || 'normal';
             
             // 性格によって発動確率を変える
@@ -745,8 +752,8 @@ export async function startVotingPhase(game: GameState) {
 
             if (Math.random() < useChance) {
                 // 投票開始から数秒後に「突然」割り込む演出（2秒〜7秒後）
-                setTimeout(async () => {
-                    if (votingFinished) return; // すでに誰かが独裁を使っていたり、投票が終わっていたら何もしない
+                setSafeTimeout(game, () => {
+                    if (votingFinished || game.state !== 'playing' || !activeCollectors.length) return;
                     
                     game.hasDictatorUsedPower = true;
                     game.dictatorTarget = targetId;
@@ -757,12 +764,9 @@ export async function startVotingPhase(game: GameState) {
 
                     const announce = `🗡️ **${npc.name} が【独裁者】をCO！**\n${coMsg}`;
                     
-                    if (game.dividedGroups && game.sectorAChannel && game.sectorBChannel) {
-                        await Messages.safeSend(game.sectorAChannel, { content: announce }).catch(()=>{});
-                        await Messages.safeSend(game.sectorBChannel, { content: announce }).catch(()=>{});
-                    } else {
-                        await Messages.safeSend(game.channel, { content: announce }).catch(()=>{});
-                    }
+                    const channels = game.dividedGroups && game.sectorAChannel && game.sectorBChannel
+                        ? [game.sectorAChannel, game.sectorBChannel] : [game.channel];
+                    for (const channel of channels) void Messages.safeSend(channel, { content: announce });
 
                     // 🌟 追加：AIがCOを認識できるようにチャットログに記録する！
                     if (!game.chatLog) game.chatLog = [];
@@ -789,9 +793,14 @@ export async function startVotingPhase(game: GameState) {
         activeCollectors.push(voteMsg.createMessageComponentCollector({ time: voteTimeLimit }));
     }
 
-    const aliveHumans = alivePlayers.filter((p: Player) => !p.isNpc).length;
+    if (game.state !== 'playing') {
+        activeCollectors.forEach(c => c.stop());
+        for (const msg of [voteMsg, voteMsgA, voteMsgB]) msg?.edit({ components: [] }).catch(() => {});
+        return;
+    }
+    const aliveHumans = alivePlayers.filter(p => !p.isNpc).length;
     if (aliveHumans === 0) {
-        setTimeout(() => activeCollectors.forEach(c => c.stop()), TIMING.npcVoteDelay);
+        setSafeTimeout(game, () => activeCollectors.forEach(c => c.stop()), TIMING.npcVoteDelay);
     }
 
     let endedCollectors = 0;
@@ -799,11 +808,11 @@ export async function startVotingPhase(game: GameState) {
     activeCollectors.forEach(collector => {
         trackCollector(game, collector);
         collector.on('collect', async (i: any) => { 
-            if (i.replied || i.deferred) return; 
+            if (i.replied || i.deferred || votingFinished || game.state !== 'playing') return;
 
             if (i.customId === 'dictator_co') {
                 const p = game.players.find((pl: Player) => pl.id === i.user.id);
-                if (!p || p.role !== '独裁者') return i.reply({ content: MSG.vote.dictatorNoAuth, ephemeral: true });
+                if (!p?.alive || p.role !== '独裁者' || game.isRevote) return i.reply({ content: MSG.vote.dictatorNoAuth, ephemeral: true });
                 if (game.hasDictatorUsedPower) return i.reply({ content: MSG.vote.dictatorAlreadyUsed, ephemeral: true });
                 
                 const dTargets = alivePlayers.filter((pl: Player) => pl.id !== p.id);
@@ -816,7 +825,10 @@ export async function startVotingPhase(game: GameState) {
                 
                 try {
                     const execI = await dictatorMsg.awaitMessageComponent({ filter: (int: any) => int.user.id === i.user.id, time: voteTimeLimit });
-                    if (execI.customId.startsWith('dictator_exec_')) {
+                    if (votingFinished || game.state !== 'playing' || game.hasDictatorUsedPower || !p.alive) {
+                        return execI.update({ content: 'この投票は終了しました。', components: [] }).catch(() => {});
+                    }
+                    if (dTargets.some(pl => execI.customId === `dictator_exec_${pl.id}`)) {
                         game.hasDictatorUsedPower = true;
                         game.dictatorTarget = execI.customId.replace('dictator_exec_', '');
                         const targetName = game.players.find((pl: Player) => pl.id === game.dictatorTarget)?.name || '不明';
@@ -837,18 +849,21 @@ export async function startVotingPhase(game: GameState) {
                 return;
             }
             
-            if (!game.players.find((p: Player) => p.id === i.user.id && p.alive)) return i.reply({content: MSG.vote.deadVoteError, ephemeral:true});
-            const targetId = i.customId.replace('vote_', '');
-            const isChange = !!votes[i.user.id]; // 既に投票していたかチェック
+            if (!alivePlayers.some(p => !p.isNpc && p.id === i.user.id)) {
+                return i.reply({ content: MSG.vote.deadVoteError, ephemeral: true }).catch(() => {});
+            }
+            const targetId = i.customId.slice('vote_'.length);
+            if (!i.customId.startsWith('vote_') || !validTargets.has(targetId) || targetId === i.user.id) {
+                return i.reply({ content: '自分以外の候補を選んでください。', ephemeral: true }).catch(() => {});
+            }
+            const isChange = !!votes[i.user.id];
             votes[i.user.id] = targetId;
-            const targetName = targetId === 'skip' ? 'パス' : game.players.find((p: Player) => p.id === targetId)?.name || '不明';            
-            
-            const replyMsg = isChange ? `🔄 投票先を **${targetName}** に【変更】しました！` : fill(MSG.vote.voteConfirm, { target: targetName });
-            i.reply({ content: replyMsg, ephemeral: true });       
-            
-            if (game.settings.autoFinishVoting) {
-                const votedHumans = Object.keys(votes).filter(id => !game.players.find((p: Player) => p.id === id)?.isNpc).length; // ★修正: ?.isNpc に変更
-                if (votedHumans >= aliveHumans) activeCollectors.forEach(c => c.stop());
+            const targetName = voteTargetName(game, targetId);
+            const replyMsg = isChange ? `投票先を **${targetName}** に変更しました。` : fill(MSG.vote.voteConfirm, { target: targetName });
+            i.reply({ content: replyMsg, ephemeral: true }).catch(() => {});
+
+            if (game.settings.autoFinishVoting && alivePlayers.every(p => p.isNpc || votes[p.id])) {
+                activeCollectors.forEach(c => c.stop());
             }
         });
 
@@ -860,6 +875,7 @@ export async function startVotingPhase(game: GameState) {
                 if (voteMsg) voteMsg.edit({ components: [] }).catch(()=>{});
                 if (voteMsgA) voteMsgA.edit({ components: [] }).catch(()=>{});
                 if (voteMsgB) voteMsgB.edit({ components: [] }).catch(()=>{});
+                if (game.state !== 'playing') return;
 
                 if (game.dividedGroups && game.sectorAChannel && game.sectorBChannel) {
                     try {
@@ -885,14 +901,18 @@ export async function startVotingPhase(game: GameState) {
                         await new Promise(resolve => setTimeout(resolve, TIMING.sectorMergeDelay));
                     } catch (e) { console.error("合流エラー:", e); }
                 }
-                tallyVotes(game, votes); 
+                if (game.state === 'playing') await tallyVotes(game, votes);
             }
         });
     });
 }
 
+function voteTargetName(game: GameState, id: string) {
+    return id === 'skip' ? UI.vote.skipButton : game.players.find(p => p.id === id)?.name ?? '不明';
+}
+
 async function tallyVotes(game: GameState, votes: Record<string, string>) {
-    let tally: Record<string, number> = {};
+    const tally: Record<string, number> = {};
     if (!game.voteLog) game.voteLog = [];
     if (!game.timeline) game.timeline = []; 
 
@@ -919,12 +939,12 @@ async function tallyVotes(game: GameState, votes: Record<string, string>) {
     } else {
         if (game.settings.voteTransparency === 'anonymous') {
             sorted.forEach(([id, c]) => {
-                const name = id === 'skip' ? 'パス' : game.players.find((p: Player) => p.id === id)?.name || '不明';
+                const name = voteTargetName(game, id);
                 tallyMsg += `・**${name}**: ${c}票\n`;
             });
         } else {
             sorted.forEach(([id, c]) => {
-                const name = id === 'skip' ? 'パス' : game.players.find((p: Player) => p.id === id)?.name || '不明';
+                const name = voteTargetName(game, id);
                 const voters = Object.keys(votes).filter(vId => votes[vId] === id).map(vId => game.players.find((p: Player) => p.id === vId)?.name || '不明').join(', ');
                 tallyMsg += `・**${name}**: ${c}票 (${voters})\n`;
             });
@@ -932,46 +952,35 @@ async function tallyVotes(game: GameState, votes: Record<string, string>) {
         await Messages.safeSend(game.channel, { content: `${MSG.vote.tallyTitle}\n${tallyMsg.trim()}` });
     }
 
-    if (sorted.length === 0 || sorted[0][0] === 'skip') {
-        game.isRevote = false;
-        await Messages.safeSend(game.channel, { content: MSG.vote.noExecution });
-        game.history.push(`📅 ${game.dayCount}日目: 処刑なし`);
-        game.timeline.push({ type: 'system', content: `📅 ${game.dayCount}日目: 処刑なし` });
+    if (game.state !== 'playing') return;
+    const maxVotes = sorted[0]?.[1] ?? 0;
+    const candidates = sorted.filter(([, count]) => count === maxVotes).map(([id]) => id);
+    const tie = candidates.length > 1;
+    if (tie && game.settings.tieVoteHandling === 'revote' && !game.isRevote) {
+        game.isRevote = true;
+        game.revoteCandidates = candidates;
+        await Messages.safeSend(game.channel, { content: MSG.vote.tieRevote });
+        return startVotingPhase(game);
+    }
+
+    game.isRevote = false;
+    game.revoteCandidates = [];
+    game.lastExecutionResult = null;
+    let executedId = candidates[0];
+    if (tie && game.settings.tieVoteHandling !== 'peace') {
+        executedId = candidates[Math.floor(Math.random() * candidates.length)];
+        await Messages.safeSend(game.channel, {
+            content: fill(MSG.vote.randomExecution, { name: voteTargetName(game, executedId) }),
+        });
+        if (game.state !== 'playing') return;
+    }
+    if (!executedId || executedId === 'skip' || (tie && game.settings.tieVoteHandling === 'peace')) {
+        const log = `📅 ${game.dayCount}日目: 処刑なし${tie ? ' (同票)' : ''}`;
+        game.history.push(log);
+        game.timeline.push({ type: 'system', content: log });
+        await Messages.safeSend(game.channel, { content: tie ? MSG.vote.tieNoExecution : MSG.vote.noExecution });
         return startNightPhase(game);
     }
-    
-    const max = sorted[0][1];
-    const candidates = sorted.filter(s => s[1] === max).map(s => s[0]);
-    let executedId: string | undefined;
-
-    if (candidates.length > 1) {
-        if (game.settings.tieVoteHandling === 'revote' && !game.isRevote) {
-            await Messages.safeSend(game.channel, { content: MSG.vote.tieRevote });
-            game.isRevote = true; game.revoteCandidates = candidates;
-            return startVotingPhase(game);
-        } 
-        else if (game.settings.tieVoteHandling === 'random' || (game.settings.tieVoteHandling === 'revote' && game.isRevote)) {
-            executedId = candidates[Math.floor(Math.random() * candidates.length)];
-            await Messages.safeSend(game.channel, { content: fill(MSG.vote.randomExecution, { name: game.players.find((p: Player)=>p.id===executedId)?.name || '' }) });
-        } 
-        else {
-            await Messages.safeSend(game.channel, { content: MSG.vote.tieNoExecution });
-            game.history.push(`📅 ${game.dayCount}日目: 処刑なし (同票)`);
-            game.timeline.push({ type: 'system', content: `📅 ${game.dayCount}日目: 処刑なし (同票)` });
-            game.isRevote = false;
-            return startNightPhase(game);
-        }
-    } else {
-        executedId = candidates[0];
-    }
-
-    game.isRevote = false; 
-
-    if (executedId === 'skip') { 
-        await Messages.safeSend(game.channel, { content: MSG.vote.noExecution });
-        return startNightPhase(game); 
-    }
-
 
     const executed = game.players.find((p: Player) => p.id === executedId)!;
     await Messages.safeSend(game.channel, { content: fill(MSG.vote.executedAnnounce, { name: executed.name }) });
@@ -1090,6 +1099,7 @@ export function offerGhostBet(game: GameState, player: Player) {
 }
 
 export async function startNightPhase(game: GameState) {
+    if (game.state !== 'playing') return;
     game.dayCount++; // 🌟 追加：夜が来るたびに日数を+1する（初日はここでDAY 1になる）
     game.actions = []; game.cursedTarget = null; 
     const nightTime = TIMING.nightTime;
@@ -1130,116 +1140,106 @@ export async function startNightPhase(game: GameState) {
 
     let fugitiveTargetId: string | null = null, protectionTargetId: string | null = null, wolfVictimId: string | null = null;
     const aliveHumans = game.players.filter((p: Player) => !p.isNpc && p.alive);
-    const dmCollectors: any[] = [];
-    const wolfMainMessages: Record<string, any> = {};
+    if (game.state !== 'playing') return;
+    const night = game.dayCount;
+    let nightOpen = true;
+    const currentNight = () => nightOpen && game.state === 'playing' && game.dayCount === night;
+    const nightCollectors: { stop: () => void }[] = [];
+    type NightRow = ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>;
+    const wolfMainMessages: Record<string, Message> = {};
 
-    // =========================================================
-    // ★ 狼チャットでの襲撃ボタン表示を廃止し、個チャ（DM）方式に変更
-    // =========================================================
-    const aliveHumanWolves = game.players.filter((p: Player) => Roles.isActualWolf(p.role as string) && p.alive && !p.isNpc);
-
-    // ==========================================
-    // ★ 1. ブリーフィング（AI廃止版）
-    // ==========================================
-    const npcWolves = game.players.filter((p: Player) => p.isNpc && (Roles.isActualWolf(p.role as string) || p.role === '分断者'));
-    if (game.dayCount === 1 && game.wolfChannel) {
-        let speakerName = "軍師";
-        let personality = "normal";
-        const rolesInGame = game.settings.roles.map((r: string) => Roles.ROLE_MAP[r] || r).join(', ');
-
-        if (npcWolves.length > 0) {
-            const speakerObj = npcWolves[Math.floor(Math.random() * npcWolves.length)];
-            speakerName = speakerObj.name; 
-            personality = speakerObj.personality || "normal";
-        }
-        
-        const briefing = getWolfBriefing(personality, rolesInGame);
-        Messages.safeSend(game.wolfChannel, `**${speakerName}**\n${briefing}`).catch(()=>{});
+    // Each control belongs to a single message. All players get the full night after delivery.
+    function watchNightMessage(message: Message) {
+        const collector = message.createMessageComponentCollector();
+        trackCollector(game, collector);
+        nightCollectors.push(collector);
+        collector.once('end', (_, reason) => {
+            if (reason !== 'answered') message.edit({ components: [] }).catch(() => {});
+        });
+        return collector;
     }
 
-    // ==========================================
-    // ★ 2. NPC作戦指示盤（指示に対する「性格別」の返事！）
-    // ==========================================
-    if (npcWolves.length > 0 && game.wolfChannel) {
-        const components: any[] = [];
-        const aliveVillagers = game.players.filter((p: Player) => p.alive && !Roles.isActualWolf(p.role as string) && p.role !== '分断者');
-        npcWolves.forEach(npc => {
+    const wolfMember = (p: Player) => p.alive && (Roles.isActualWolf(p.role ?? '') || p.role === '分断者');
+    const npcWolves = game.players.filter(p => p.isNpc && wolfMember(p));
+    if (game.wolfChannel && npcWolves.length && aliveHumans.some(wolfMember)) {
+        const components: ActionRowBuilder<StringSelectMenuBuilder>[] = [];
+        const targets = game.players.filter(p => p.alive && !wolfMember(p));
+        for (const npc of npcWolves) {
             components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
                 new StringSelectMenuBuilder().setCustomId(`npc_strat_${npc.id}`)
-                    .setPlaceholder(`🎭 ${npc.name} の騙り方針を指示`)
+                    .setPlaceholder(`${npc.name}の作戦を選ぶ`)
                     .addOptions([
-                        // ★修正：valueにアンダーバー入りのNPC_IDを混ぜないようにシンプル化
-                        { label: '🔮 占い師を騙らせる', value: `claim_seer` },
-                        { label: '👻 霊能者を騙らせる', value: `claim_medium` },
-                        { label: '🥷 潜伏させる（騙らない）', value: `claim_hide` }
+                        { label: '占い師で出る', value: 'claim_seer' },
+                        { label: '霊能者で出る', value: 'claim_medium' },
+                        { label: '潜伏する', value: 'claim_hide' },
                     ])
             ));
-            if (npc.role === '分断者' && aliveVillagers.length > 0 && !game.hasDividerUsedPower) {
-                // ★修正：ターゲットのIDだけを渡す
-                const divOptions = aliveVillagers.map((p: Player) => ({ label: `🌀 ${p.name} を隔離する`, value: `divide_${p.id}` }));
+            if (npc.role === '分断者' && targets.length && !game.hasDividerUsedPower) {
                 components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
                     new StringSelectMenuBuilder().setCustomId(`npc_div_${npc.id}`)
-                        .setPlaceholder(`🌀 ${npc.name}(分断者) のターゲットを指示`)
-                        .addOptions(divOptions.slice(0, 25))
+                        .setPlaceholder(`${npc.name}と同じ部屋にする人を選ぶ`)
+                        .addOptions(targets.map(p => ({ label: p.name, value: `divide_${p.id}` })))
                 ));
             }
-        });
+        }
 
-        game.wolfChannel.send({ content: '⚙️ **【NPC作戦指示盤】**', components }).then((panelMsg: any) => {
-            const collector = panelMsg.createMessageComponentCollector({ time: nightTime });
-            trackCollector(game, collector);
-            collector.on('collect', async (i: any) => {
-                const val = i.values[0];
-                
-                // ★修正：NPC自身のIDは、メニューの「customId」から安全に取り出す
-                const targetNpcId = i.customId.replace('npc_strat_', '').replace('npc_div_', '');
-                const targetNpc = game.players.find((p: Player) => p.id === targetNpcId);
-                
-                if (!targetNpc) return i.reply({ content: 'NPCが見つかりません', ephemeral: true });
+        let content = MSG.wolfChat.controlPanel;
+        if (night === 1) {
+            const speaker = npcWolves[Math.floor(Math.random() * npcWolves.length)];
+            const canDiscussAttack = !isFirstNightPeace && aliveHumans.some(p => Roles.isActualWolf(p.role ?? ''));
+            const opening = getWolfBriefing(speaker, canDiscussAttack, game.settings.roles);
+            content = `**${speaker.name}**\n${opening}\n\n${content}`;
+        }
 
-                const pTone = targetNpc.personality || 'normal';
-
-                // 🌀 分断の指示への返事
-                if (i.customId.startsWith('npc_div_')) {
-                    // ▼▼ 追加: 過去の夜に使用済みの場合は弾く（今夜の選び直しは許可） ▼▼
-                    const usedThisNight = game.actions.some((a: any) => a.type === 'divide' && a.from === targetNpcId);
-                    if (game.hasDividerUsedPower && !usedThisNight) {
-                        return i.reply({ content: '⚠️ 分断者の能力は既に別の夜に使用済みです（1ゲーム1回のみ）。', ephemeral: true });
-                    }
-                    // ▲▲ 追加 ▲▲
-
-                    // ★修正：ターゲットのIDだけを綺麗に抜き出す
-                    const targetPlayerId = val.replace('divide_', '');
-                    const targetPlayer = game.players.find((p: Player) => p.id === targetPlayerId);
-                    
-                    game.hasDividerUsedPower = true;
-                    game.actions = game.actions.filter((a: any) => !(a.type === 'divide' && a.from === targetNpcId));
-                    game.actions.push({ type: 'divide', from: targetNpcId, target: targetPlayerId, result: true });
-                    
-                    const divReply = getDivideReply(pTone, targetPlayer?.name || '不明');
-
-                    
-                    return i.reply({ content: `**${targetNpc.name}**\n${divReply}`, ephemeral: false });
-                }
-                
-                // 🎭 騙りの指示への返事
-                targetNpc.isFakeSeer = false; targetNpc.isFakeMedium = false; targetNpc.isHiding = false;
-                let roleName = '潜伏';
-                // ★修正：シンプルな値で確実に判定する
-                if (val === 'claim_seer') { targetNpc.isFakeSeer = true; roleName = '占い師'; }
-                else if (val === 'claim_medium') { targetNpc.isFakeMedium = true; roleName = '霊能者'; }
-                else if (val === 'claim_hide') { targetNpc.isHiding = true; }
-
-                const replyMsg = getRoleClaimReply(pTone, roleName);
-
-                return i.reply({ content: `**${targetNpc.name}**\n${replyMsg}`, ephemeral: false });
+        // Discord accepts up to five action rows per message.
+        for (let offset = 0; offset < components.length; offset += 5) {
+            const panel = await Messages.safeSend(game.wolfChannel, {
+                content: offset === 0 ? content : MSG.wolfChat.controlPanel,
+                components: components.slice(offset, offset + 5),
             });
-        });
+            if (!currentNight()) {
+                await panel?.edit({ components: [] }).catch(() => {});
+                return;
+            }
+            if (!panel) continue;
+            const collector = watchNightMessage(panel);
+            collector.on('collect', async i => {
+                if (!i.isStringSelectMenu() || !currentNight()) return;
+                const actor = aliveHumans.find(p => p.id === i.user.id && wolfMember(p));
+                const npc = npcWolves.find(p => wolfMember(p) &&
+                    (i.customId === `npc_strat_${p.id}` || i.customId === `npc_div_${p.id}`));
+                if (!actor || !npc) {
+                    return i.reply({ content: 'この作戦は変更できません。', ephemeral: true }).catch(() => {});
+                }
+                const value = i.values[0];
+                const tone = npc.personality ?? 'normal';
+                let reply: string;
+                if (i.customId.startsWith('npc_div_')) {
+                    const target = targets.find(p => p.alive && value === `divide_${p.id}`);
+                    const previous = game.actions.find(a => a.type === 'divide' && a.from === npc.id);
+                    if (!target || npc.role !== '分断者' || (game.hasDividerUsedPower && !previous)) {
+                        return i.reply({ content: '分断先を選べません。', ephemeral: true }).catch(() => {});
+                    }
+                    game.hasDividerUsedPower = true;
+                    if (previous) previous.target = target.id;
+                    else game.actions.push({ type: 'divide', from: npc.id, target: target.id, result: true });
+                    reply = getDivideReply(tone, target.name);
+                } else {
+                    if (value !== 'claim_seer' && value !== 'claim_medium' && value !== 'claim_hide') return;
+                    npc.isFakeSeer = value === 'claim_seer';
+                    npc.isFakeMedium = value === 'claim_medium';
+                    npc.isHiding = value === 'claim_hide';
+                    reply = getRoleClaimReply(tone, value);
+                }
+                return i.reply({ content: `**${npc.name}**\n${reply}`, allowedMentions: { parse: [] } }).catch(() => {});
+            });
+        }
     }
 
     for (const p of aliveHumans) {
+        if (!currentNight()) return;
         let mainContent: string | null = null, fakeContent: string | null = null;
-        let mainComponents: any[] = [], fakeComponents: any[] = [];
+        let mainComponents: NightRow[] = [], fakeComponents: NightRow[] = [];
         const hasActed = (type: string) => game.actions.some((a: any) => a.type === type && a.from === p.id);
 
         if (p.role === '怪盗' && game.dayCount === 1) {
@@ -1478,49 +1478,65 @@ export async function startNightPhase(game: GameState) {
         }
 
         try {
-            if (!p.user) continue;
-            if (mainContent || fakeContent) {
-                const dmChannel = await p.user.createDM();
-                const dmCollector = dmChannel.createMessageComponentCollector({ time: nightTime });
-                dmCollectors.push(dmCollector);
-
-                // 👇 変更：メッセージ送信時にオブジェクトを受け取り、人狼なら保存する
-                let sentMainMsg: any = null;
-                if (mainContent) {
-                    sentMainMsg = await dmChannel.send({ content: mainContent, components: mainComponents });
-                    if (Roles.isActualWolf(p.role as string) && !isFirstNightPeace) {
-                        wolfMainMessages[p.id] = sentMainMsg;
+            if (!p.user || (!mainContent && !fakeContent)) continue;
+            const role = p.role;
+            const dmChannel = await p.user.createDM();
+            for (const [content, components] of [[mainContent, mainComponents], [fakeContent, fakeComponents]] as const) {
+                if (!content || !currentNight() || p.role !== role) continue;
+                const message = await dmChannel.send({ content, components });
+                if (!components.length) continue;
+                if (!currentNight() || p.role !== role) {
+                    await message.edit({ components: [] }).catch(() => {});
+                    continue;
+                }
+                if (components === mainComponents && Roles.isActualWolf(role ?? '')) {
+                    wolfMainMessages[p.id] = message;
+                }
+                const collector = watchNightMessage(message);
+                let allowed = new Set<string>();
+                for (const row of components) {
+                    for (const { data } of row.components) {
+                        if ('custom_id' in data && data.custom_id) allowed.add(data.custom_id);
                     }
                 }
-                
-                if (fakeContent) await dmChannel.send({ content: fakeContent, components: fakeComponents });
-
-                dmCollector.on('collect', async (i: any) => {
-                    if (i.customId === 'strategy_hide') { 
-                        p.hideStrategy = true; 
-                        // 霊能者の場合はボタンを消し、それ以外（占い師など）は元のメニューを残してこっそり通知する
-                        if (p.role === '霊能者') {
-                            return i.update({ content: MSG.night.results.hideModeOn, components: [] }).catch(()=>{}); 
-                        } else {
-                            return i.reply({ content: (MSG.night.results.hideModeOn || '🌙 潜伏モードをONにしました。') + '\n(続けて夜のアクションを行ってください)', ephemeral: true }).catch(()=>{}); 
-                        }
+                collector.on('collect', async i => {
+                    if (!currentNight() || collector.ended || i.user.id !== p.id || !p.alive ||
+                        p.role !== role || !allowed.has(i.customId)) {
+                        return i.reply({ content: 'この操作はすでに終了しました。', ephemeral: true }).catch(() => {});
                     }
-                    if (i.customId === 'strategy_co') { 
-                        p.hideStrategy = false; 
-                        if (p.role === '霊能者') {
-                            return i.update({ content: MSG.night.results.coModeOn, components: [] }).catch(()=>{}); 
-                        } else {
-                            return i.reply({ content: (MSG.night.results.coModeOn || '☀️ 朝に公表するモードをONにしました。') + '\n(続けて夜のアクションを行ってください)', ephemeral: true }).catch(()=>{}); 
+                    // Reserve the choice before the first await so simultaneous taps cannot act twice.
+                    const strategy = i.customId.startsWith('strategy_') && role !== '霊能者';
+                    const chooseColor = i.customId.startsWith('divine_') && role !== '占い師';
+                    if (!strategy && !chooseColor) collector.stop('answered');
+
+                    if (i.customId === 'cupid_select' && i.isStringSelectMenu()) {
+                        const [first, second] = i.values.map(id => game.players.find(pl => pl.id === id && pl.alive));
+                        if (!first || !second || first === second || game.lovers.length) {
+                            return i.update({ content: '恋人を選択できませんでした。', components: [] }).catch(() => {});
                         }
+                        game.lovers = [first.id, second.id];
+                        if (first.user) void Messages.safeDM(first.user, `💘 恋人に選ばれました！相手: ${second.name}`);
+                        if (second.user) void Messages.safeDM(second.user, `💘 恋人に選ばれました！相手: ${first.name}`);
+                        return i.update({ content: `💘 **カップル成立**: ${first.name} と ${second.name}`, components: [] }).catch(() => {});
+                    }
+                    if (i.customId === 'strategy_hide' || i.customId === 'strategy_co') {
+                        p.hideStrategy = i.customId === 'strategy_hide';
+                        const result = p.hideStrategy ? MSG.night.results.hideModeOn : MSG.night.results.coModeOn;
+                        if (role === '霊能者') {
+                            return i.update({ content: result, components: [] }).catch(() => {});
+                        }
+                        return i.reply({ content: `${result}\n続けて夜の行動を選んでください。`, ephemeral: true }).catch(() => {});
                     }
                     if (i.customId === 'compass_skip') {
                         return i.update({ content: '🌙 今夜は能力を温存します。', components: [] }).catch(()=>{});
                     }
-                    if (i.customId === 'compass_select') {
+                    if (i.customId === 'compass_select' && i.isStringSelectMenu()) {
                         const [id1, id2] = i.values;
                         const t1 = game.players.find((pl: Player) => pl.id === id1);
                         const t2 = game.players.find((pl: Player) => pl.id === id2);
-                        if (!t1 || !t2) return i.reply({ content: 'プレイヤーが見つかりません。', ephemeral: true }).catch(()=>{});
+                        if (!t1?.alive || !t2?.alive || t1 === t2 || t1 === p || t2 === p) {
+                            return i.update({ content: '自分以外の生存者を2人選んでください。', components: [] }).catch(() => {});
+                        }
                         
                         game.hasCompassUsedPower = true;
                         
@@ -1573,19 +1589,9 @@ export async function startNightPhase(game: GameState) {
                         }
                     }
 
-                    // 修正後
-                    const getTarget = (i: any) => {
-                        const val = i.isStringSelectMenu?.() ? i.values[0] : i.customId;
-                        // "kill_123456" などの形式から、最後の "_" 以降（ID部分）を抽出する
-                        const parts = val.split('_');
-                        const targetId = parts[parts.length - 1]; 
-                        // もしNPCのIDが "npc_1" のようにアンダーバーを含む場合を考慮するなら、
-                        // 以下のように具体的なプレフィックスを削除する方がより安全です。
-                        
-                        return game.players.find((pl: Player) => pl.id === targetId || val.endsWith(pl.id));
-                    };
-                    const target = getTarget(i);
-                    if (!target) return;
+                    const targetId = i.customId.replace(/^(?:necro_revive|thief|assassinate|devotee|fugitive|divine|sorcery|guard|kill|divider)_/, '');
+                    const target = game.players.find(pl => pl.id === targetId);
+                    if (!target) return i.update({ content: MSG.night.results.errorTarget, components: [] }).catch(() => {});
 
                     if (i.customId.startsWith('thief_')) {
                         const stolenRole = target.role; target.role = '村人'; p.role = stolenRole;
@@ -1619,7 +1625,9 @@ export async function startNightPhase(game: GameState) {
                             game.actions.push({ type: 'divine', from: p.id, target: target.id, result: isWolfResult });
                             return i.update({ content: fill(MSG.night.results.seerResult, { target: target.name, result: isWolfResult ? '人狼🐺' : '人間👤' }), components: [] }).catch(()=>{});
                         } else {
-                            return i.update({ content: fill(MSG.night.results.fakeSeerChoose, { target: target.name }), components: Messages.createFakeResultRows(target.id, target.name) }).catch(()=>{});
+                            const colors = Messages.createFakeResultRows(target.id, target.name);
+                            allowed = new Set([`fakeresult_white_${target.id}`, `fakeresult_black_${target.id}`]);
+                            return i.update({ content: fill(MSG.night.results.fakeSeerChoose, { target: target.name }), components: colors }).catch(()=>{});
                         }
                     }
                     else if (i.customId.startsWith('sorcery_')) {
@@ -1636,7 +1644,7 @@ export async function startNightPhase(game: GameState) {
                         
                         // 狼チャットがあるなら、そちらにも誰を選んだか通知してあげる
                         if (game.wolfChannel) {
-                            Messages.safeSend(game.wolfChannel, `🐺 **${p.name}** が今夜の襲撃対象を **${target.name}** に決定した！`);
+                            Messages.safeSend(game.wolfChannel, fill(MSG.wolfChat.killConfirmed, { wolf: p.name, target: target.name }));
                         }
 
                         // 👇 追加：他の人間人狼のDM画面のボタンを遠隔で消し、テキストを更新する！
@@ -1661,13 +1669,16 @@ export async function startNightPhase(game: GameState) {
                 });
             }
         } catch (e) {
+            if (!currentNight()) return;
             console.error("Night DM Error for", p.name, e);
             Messages.safeSend(game.channel, fill(MSG.system.dmFailed, { name: p.name }));
         }
     }
 
-    (game.timers = game.timers || []).push(setTimeout(async () => {
-        dmCollectors.forEach(c => c.stop());
+    if (!currentNight()) return;
+    setSafeTimeout(game, async () => {
+        nightOpen = false;
+        nightCollectors.forEach(c => c.stop());
         let extraVictims: string[] = [];
 
         // ▼ 各役職の生存者を検索
@@ -1877,7 +1888,7 @@ export async function startNightPhase(game: GameState) {
                 if (game.wolfChannel && !v.isNpc) {
                     try {
                         game.wolfChannel.permissionOverwrites.create(v.id, { ViewChannel: true, SendMessages: true });
-                        Messages.safeSend(game.wolfChannel, `🐺 **新たな仲間が加わった！**\n呪いにより、${v.name} が人狼に変化しました！歓迎してやってください。`);
+                        Messages.safeSend(game.wolfChannel, `🐺 **${v.name}** が人狼になり、この部屋に参加しました。`);
                     } catch(e) { console.error('呪われた村人の狼チャット追加エラー:', e); }
                 }
             }
@@ -1906,7 +1917,7 @@ export async function startNightPhase(game: GameState) {
         if (fugitive && fugitive.alive && fugitiveTargetId) game.timeline.push({ type: 'action', detail: 'fugitive', day: game.dayCount, from: fugitive.id, target: fugitiveTargetId, result: true });
         
         startMorningPhase(game, wolfVictimId, guardSuccess, extraVictims);
-    }, nightTime));
+    }, nightTime);
 }
 
 export async function startMorningPhase(game: GameState, victimId: string | null, guardSuccess: boolean, extraVictims: string[] = []) { 

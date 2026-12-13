@@ -133,10 +133,11 @@ export function resetGame(channelId: string, force = false): void {
     const game = games.get(channelId);
     if (!game) return;
 
+    // Stopping a Discord collector emits 'end' synchronously. Cancel before it can tally.
+    game.state = 'idle';
     stopAllGameTimers(game);
 
     if (force) {
-        game.state = 'idle';
         games.delete(channelId);
     } else {
         // 1. 維持したいデータ（プレイヤー情報、設定など）を退避
