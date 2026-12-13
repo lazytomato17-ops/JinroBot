@@ -5,14 +5,20 @@ import * as http from 'http';
 import {
     Client, GatewayIntentBits, Interaction,
     SlashCommandBuilder, TextChannel, PermissionFlagsBits,
-    ActivityType
+    ActivityType, Partials
 } from 'discord.js';
 
 // 🟢 人狼用のインポートのみ
 import * as GameLogic from './gameLogic';
 import * as Messages from './messages';
 import * as DB from './db';
-import { getGame, hasGame, initGame, resetGame, findGameByUserId } from './state';
+import { games, getGame, hasGame, resetGame, findGameByUserId } from './state';
+import { openLobby } from './lobby';
+import { handleRecruitStartButton } from '../../src/recruit-start';
+import {
+    handleRecruitCommand, handleRecruitSetupButton, handleRecruitSetupModal,
+    handleRecruitSetupSelect, isRecruitButton, isRecruitSetupComponent, recruitCommand,
+} from '../../src/scheduled-event';
 import * as dotenv from 'dotenv';
 dotenv.config();
 import * as Roles from './roles';
@@ -23,6 +29,7 @@ const TIMELINE_MAX = 500;
 
 const client = new Client({
     allowedMentions: { parse: [] },
+    partials: [Partials.Message],
     intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
@@ -79,6 +86,7 @@ client.once('ready', async () => {
             .addSubcommand(s => s.setName('list').setDescription('プリセット一覧を表示'))
             // ▼ ここにも .setAutocomplete(true) を追加！
             .addSubcommand(s => s.setName('delete').setDescription('プリセットを削除').addStringOption(o => o.setName('name').setDescription('プリセット名').setRequired(true).setAutocomplete(true))),
+        recruitCommand,
     ];
 
     try {
@@ -115,7 +123,50 @@ client.on('messageCreate', async (message) => {
     }
 });
 
+client.on('messageDelete', message => {
+    const game = games.get(message.channelId);
+    if (game && game.state !== 'playing' && game.lobbyMessage?.id === message.id) {
+        resetGame(message.channelId, true);
+    }
+});
+
 client.on('interactionCreate', async (interaction: Interaction) => {
+    // Event controls stay usable after the previous match has been released.
+    try {
+        if (interaction.isButton()) {
+            if (interaction.customId.startsWith('next_recruit:')) {
+                const count = Number(interaction.customId.split(':')[1]);
+                if (Number.isInteger(count) && count >= 4 && count <= 15) {
+                    await handleRecruitCommand(interaction, count);
+                    return;
+                }
+            }
+            if (isRecruitButton(interaction.customId)) {
+                await handleRecruitStartButton(interaction, openLobby);
+                return;
+            }
+            if (isRecruitSetupComponent(interaction.customId)) {
+                await handleRecruitSetupButton(interaction);
+                return;
+            }
+        }
+        if (interaction.isStringSelectMenu() && isRecruitSetupComponent(interaction.customId)) {
+            await handleRecruitSetupSelect(interaction);
+            return;
+        }
+        if (interaction.isModalSubmit() && isRecruitSetupComponent(interaction.customId)) {
+            await handleRecruitSetupModal(interaction);
+            return;
+        }
+    } catch (error) {
+        console.error('Recruitment interaction failed:', error);
+        if (interaction.isRepliable()) {
+            const payload = { content: '募集の操作に失敗しました。もう一度お試しください。', ephemeral: true };
+            if (interaction.deferred || interaction.replied) await interaction.followUp(payload).catch(() => {});
+            else await interaction.reply(payload).catch(() => {});
+        }
+        return;
+    }
     // ▼▼ ここから追加 ▼▼
     if (interaction.isAutocomplete()) {
         if (interaction.commandName === 'preset') {
@@ -161,27 +212,12 @@ client.on('interactionCreate', async (interaction: Interaction) => {
         const channel = interaction.channel as TextChannel;
         try {
             switch (interaction.commandName) {
-                // 🟢 追加: /jinro コマンドの処理
-                case 'jinro': {
-                    const game = getGame(channel.id);
-                    if (game?.state === 'playing') { 
-                        await interaction.reply({ content: '⚠️ ゲーム進行中です。リセットコマンドを使うか、終了をお待ちください。', ephemeral: true }); 
-                        return; 
-                    }
-                    const existing = findGameByUserId(interaction.user.id);
-                    if (existing && existing.channel?.id !== channel.id) { 
-                        await interaction.reply({ content: `⚠️ あなたは既に別の村（<#${existing.channel?.id}>）に参加しているため、新しく村を建てることはできません。`, ephemeral: true }); 
-                        return; 
-                    }
-                    
-                    initGame(channel, interaction.user);
-                    const newGame = getGame(channel.id);
-                    
-                    // ペイロードを取得して、interaction.replyとして送信し、そのメッセージオブジェクトをlobbyMessageに保存します
-                    const payload = await Messages.getLobbyPayload(newGame, interaction.user.id, interaction.member as any);
-                    newGame.lobbyMessage = await interaction.reply({ ...payload, fetchReply: true });
+                case 'jinro':
+                    await openLobby(interaction);
                     return;
-                }
+                case 'recruit':
+                    await handleRecruitCommand(interaction);
+                    return;
 
                 // 🟢 追加: /stats コマンドの処理
                 case 'stats': {
@@ -218,8 +254,8 @@ client.on('interactionCreate', async (interaction: Interaction) => {
                             }
 
                             const game = getGame(channel.id);
-                            if (game.state === 'playing') {
-                                return await interaction.editReply({ content: '⚠️ ゲーム進行中はプリセットを読み込めません。' });
+                            if (game.state !== 'recruiting' || game.hostId !== interaction.user.id) {
+                                return await interaction.editReply({ content: '募集ロビーのホストだけがプリセットを読み込めます。' });
                             }
 
                             // 設定をコピーして適用
@@ -227,7 +263,10 @@ client.on('interactionCreate', async (interaction: Interaction) => {
                             
                             // 募集画面（ロビー）が出ている場合は表示を更新する
                             if (game.lobbyMessage) {
-                                await game.lobbyMessage.edit(await Messages.getLobbyPayload(game, game.hostId, interaction.member as any)).catch(() => {});
+                                const payload = await Messages.getLobbyPayload(game, game.hostId);
+                                if (games.get(channel.id) === game && game.state === 'recruiting') {
+                                    await game.lobbyMessage.edit(payload);
+                                }
                             }
                             
                             return await interaction.editReply({ content: `✅ プリセット「**${presetName}**」を読み込みました！\n（募集画面にも反映されました）` });

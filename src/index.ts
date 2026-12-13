@@ -225,7 +225,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         return;
       }
       if (interaction.isButton() && isRecruitButton(interaction.customId)) {
-        await handleRecruitStartButton(interaction);
+        await handleRecruitStartButton(interaction, createLobby);
         return;
       }
       await handleComponent(interaction);

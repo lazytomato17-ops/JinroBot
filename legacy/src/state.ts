@@ -13,6 +13,10 @@ export function createEmptyState(): GameState {
         channel: null,
         hostId: '',
         lobbyMessage: null,
+        pendingRoleDMs: undefined,
+        startAnnouncement: undefined,
+        resultMessageId: undefined,
+        scheduledSize: undefined,
         players: [],
         npcCount: 0,
         settings: {
@@ -86,11 +90,8 @@ export function moveGameChannel(oldChannelId: string, newChannelId: string) {
 }
 
 export function findGameByUserId(userId: string): GameState | null {
-    for (const [, g] of games.entries()) {
-        if (g.state === 'playing' && g.players?.some(p => p.id === userId)) return g;
-    }
-    for (const [, g] of games.entries()) {
-        if (g.players?.some(p => p.id === userId)) return g;
+    for (const game of games.values()) {
+        if (game.state !== 'idle' && game.players.some(p => p.id === userId)) return game;
     }
     return null;
 }
@@ -135,6 +136,7 @@ export function resetGame(channelId: string, force = false): void {
     stopAllGameTimers(game);
 
     if (force) {
+        game.state = 'idle';
         games.delete(channelId);
     } else {
         // 1. 維持したいデータ（プレイヤー情報、設定など）を退避
@@ -163,4 +165,4 @@ export function resetGame(channelId: string, force = false): void {
 export function getAllGames() { return games; }
 export function getPlayingGameCount(): number { return Array.from(games.values()).filter(g => g.state === 'playing').length; }
 export function getRecruitingGameCount(): number { return Array.from(games.values()).filter(g => g.state === 'recruiting').length; }
-export function getActiveGameCount(): number { return Array.from(games.values()).filter(g => g.state === 'playing' || g.state === 'recruiting').length; }
+export function getActiveGameCount(): number { return Array.from(games.values()).filter(g => g.state !== 'idle').length; }

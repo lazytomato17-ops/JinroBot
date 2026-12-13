@@ -1,7 +1,7 @@
 name: Production runtime
 on:
   pull_request:
-    paths: [Dockerfile, 'april/**', 'legacy/**', 'src/ranking.ts', '.github/workflows/april-release.yml']
+    paths: [Dockerfile, 'april/**', 'legacy/**', 'src/ranking.ts', 'src/scheduled-event.ts', 'src/recruit-start.ts', '.github/workflows/april-release.yml']
 permissions:
   contents: read
 jobs:

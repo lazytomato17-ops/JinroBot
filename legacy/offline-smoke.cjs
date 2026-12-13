@@ -80,7 +80,7 @@ net.Socket.prototype.connect = function () { assert.fail("Network connection att
   require("./dist/legacy/src/index.js");
   assert.ok(client && readyCallback && health);
   await readyCallback();
-  assert.deepEqual(registered, ["jinro", "stats", "ranking", "reset", "preset"]);
+  assert.deepEqual(registered, ["jinro", "stats", "ranking", "reset", "preset", "recruit"]);
   assert.deepEqual(jobs, []);
   assert.deepEqual(reads.sort(), ["match_players", "matches", "presets", "system_settings", "users"]);
   assert.deepEqual(writes, []);
@@ -93,6 +93,8 @@ net.Socket.prototype.connect = function () { assert.fail("Network connection att
     writeHead(status) { assert.equal(status, 200); },
     end(body) { assert.deepEqual(JSON.parse(body).rankings, { solo: [], friends: [] }); },
   });
+
+  await require("./offline-lobby.cjs")(client);
 
   const { games, createEmptyState } = require("./dist/legacy/src/state.js");
   const { offerGhostBet } = require("./dist/legacy/src/phase.js");

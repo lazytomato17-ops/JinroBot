@@ -55,6 +55,7 @@ function buildSettingsSummary(settings: any): string {
 // 🏠 ロビー
 // ============================================================
 export async function getLobbyPayload(game: GameState, userId: string, member?: any) {
+    const userPresets = await DB.getPresets(userId).catch(() => []);
     const humanPlayers = game.players.filter((p: Player) => !p.isNpc);
     const npcCount     = game.npcCount;
     const total        = humanPlayers.length + npcCount;
@@ -90,6 +91,7 @@ export async function getLobbyPayload(game: GameState, userId: string, member?: 
     const progressBar = buildProgressBar(humanPlayers.length, npcCount);
 
     const warnings: string[] = [];
+    if (game.scheduledSize) warnings.push('参加者が増えると、予定人数に合わせてNPCが減ります。');
     if (game.settings.matchType === 'ranked') {
         const bannedForRanked = ['teruteru', 'cupid', 'cat', 'thief', 'sorcerer', 'baker', 'psycho', 'ninja', 'fox'];
         if (humanPlayers.length < 2)
@@ -113,8 +115,8 @@ export async function getLobbyPayload(game: GameState, userId: string, member?: 
         .setFooter({ text: `ホスト: ${hostName} ｜ 最低 ${minRequired} 名で開始可能` });
 
     const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder().setCustomId('join_leave').setLabel('参加 / 退出').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId('npc_add').setLabel('🤖 NPC追加').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('join_leave').setLabel('参加する / 退出').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId('npc_add').setLabel('🤖 NPC追加').setStyle(ButtonStyle.Secondary).setDisabled(total >= 15),
         new ButtonBuilder().setCustomId('npc_remove').setLabel('🤖 NPC削除').setStyle(ButtonStyle.Secondary).setDisabled(npcCount === 0),
         new ButtonBuilder().setCustomId('open_settings').setLabel('⚙️ 詳細設定').setStyle(ButtonStyle.Secondary),
     );
@@ -124,9 +126,6 @@ export async function getLobbyPayload(game: GameState, userId: string, member?: 
         new ButtonBuilder().setCustomId('game_start').setLabel('▶️ ゲーム開始').setStyle(ButtonStyle.Success).setDisabled(!canStart),
         new ButtonBuilder().setCustomId('lobby_cancel').setLabel('✖ 解散').setStyle(ButtonStyle.Danger),
     );
-
-    const isPremium = await DB.isPremiumUser(userId).catch(() => false);
-    const userPresets = await DB.getPresets(userId).catch(() => []);
 
     const presetOptions: any[] = [
         { label: '📋 スタンダード',          value: 'preset_standard',  description: '占い師のみ / 自動人狼 / 練習' },

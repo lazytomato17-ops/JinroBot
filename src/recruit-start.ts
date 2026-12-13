@@ -7,7 +7,6 @@ import {
   GuildScheduledEventStatus,
   MessageFlags,
 } from "discord.js";
-import { createLobby } from "./game";
 import { parseRecruitButtonCustomId } from "./scheduled-event";
 
 const MENTIONS_PER_MESSAGE = 40;
@@ -40,6 +39,10 @@ async function notifyInterestedUsers(
 
 export async function handleRecruitStartButton(
   interaction: ButtonInteraction,
+  createLobby: (
+    interaction: ButtonInteraction,
+    options: { targetPlayerCount: number },
+  ) => Promise<boolean>,
 ): Promise<void> {
   const data = parseRecruitButtonCustomId(interaction.customId);
   if (!data) return;
@@ -118,15 +121,9 @@ export async function handleRecruitStartButton(
 
     // 「興味あり」は通知対象としてのみ使う。実際の参加はロビーの
     // 「参加する」を押した人だけにする。
-    await createLobby(interaction, {
+    const lobbyCreated = await createLobby(interaction, {
       targetPlayerCount: data.targetPlayerCount,
     });
-
-    const reply = await interaction.fetchReply().catch(() => null);
-    const lobbyCreated = Boolean(
-      reply?.content.startsWith("ロビーを作成しました。") ||
-      reply?.embeds.some((embed) => embed.title === "人狼ゲーム｜参加受付"),
-    );
     if (!lobbyCreated) return;
 
     if (interestedUserIds.length > 0) {

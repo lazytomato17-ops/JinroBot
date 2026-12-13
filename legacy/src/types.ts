@@ -93,7 +93,11 @@ export interface TimelineEvent {
 
 export interface GameState {
     // --- システム基本情報 ---
-    state: 'idle' | 'recruiting' | 'playing';
+    state: 'idle' | 'recruiting' | 'dealing' | 'waitingForDM' | 'playing';
+    pendingRoleDMs?: Set<string>;
+    startAnnouncement?: string;
+    resultMessageId?: string;
+    scheduledSize?: number;
     channel: TextChannel | any | null;
     hostId: string;
     lobbyMessage: any;

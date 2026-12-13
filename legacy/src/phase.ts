@@ -8,7 +8,7 @@ import { GameState, Player } from './types';
 import * as Roles from './roles';
 import { TIMING, MSG, UI, GAYA_DICTIONARY, EASY_WORDS, fill, getDictatorCoMessage, getDivideReply, getRoleClaimReply, getWolfBriefing } from './gameConfig';
 
-import { getGame, resetGame } from './state';
+import { games, resetGame } from './state';
 
 // 任意の秒数だけ処理を一時停止する関数（1000 = 1秒）
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -2482,6 +2482,7 @@ async function endGame(game: GameState, text: string) {
 
         const row = new ActionRowBuilder<ButtonBuilder>().addComponents( 
             new ButtonBuilder().setCustomId('game_rematch').setLabel(UI.vote.rematchButton).setStyle(ButtonStyle.Success),
+            new ButtonBuilder().setCustomId('next_recruit:' + game.players.length).setLabel('次回を募集').setStyle(ButtonStyle.Primary),
             new ButtonBuilder().setCustomId('game_force_reset').setLabel(UI.vote.resetButton).setStyle(ButtonStyle.Secondary)
         );
 
@@ -2490,24 +2491,24 @@ async function endGame(game: GameState, text: string) {
         const attachment = new AttachmentBuilder(buffer, { name: `match_log_${game.dayCount}days.txt` });
 
         try {
-            await game.channel.send({ 
+            const result = await game.channel.send({
                 content: "お疲れ様でした！詳細な行動ログは添付ファイルを確認してください。",
                 embeds: [resultEmbed], 
                 files: [attachment],
-                components: [row] 
+                components: [row]
             });
-
+            game.resultMessageId = result.id;
         } catch (e) {
             console.error("EndGame Send Error:", e);
             Messages.safeSend(game.channel, MSG.endGame.errorFallback);
         }
         
+        if (games.get(game.channel.id) !== game) return;
         game.state = 'idle';
-        setTimeout(() => {
-            try {
-                const g = getGame(game.channel.id);
-                if (g && g.state === 'idle') { resetGame(game.channel.id, true); }
-            } catch(e) { console.error(e); }
-        }, TIMING.idleGameCleanupHours * 60 * 60 * 1000);
+        game.timers.push(setTimeout(() => {
+            if (games.get(game.channel.id) === game && game.state === 'idle') {
+                resetGame(game.channel.id, true);
+            }
+        }, TIMING.idleGameCleanupHours * 60 * 60 * 1000));
     }, TIMING.endGameResultDelay)); 
 }
