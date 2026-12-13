@@ -1,5 +1,5 @@
 import { ButtonInteraction, ChatInputCommandInteraction, MessageFlags, TextChannel } from 'discord.js';
-import { getLobbyPayload } from './messages';
+import { getLobbyPayload, getLobbyStatus, getPlayGuide } from './messages';
 import { findGameByUserId, games, initGame, resetGame } from './state';
 
 export async function openLobby(
@@ -56,4 +56,37 @@ export async function openLobby(
         await interaction.editReply('ロビーを作成できませんでした。Botの送信権限を確認して再試行してください。');
         return false;
     }
+}
+
+// 通常の開始処理には、募集画面と同じ条件を満たした場合だけ進む。
+export function handleLobbyButton(interaction: ButtonInteraction) {
+    const action = interaction.customId;
+    if (!['lobby_help', 'lobby_share', 'npc_fill', 'game_start'].includes(action)) return;
+    const game = games.get(interaction.channelId);
+    const reply = (content: string) => interaction.reply({
+        content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] },
+    });
+    if (!game?.lobbyMessage || game.lobbyMessage.id !== interaction.message.id) {
+        return reply('古い募集画面です。最新のロビーを開いてください。');
+    }
+    if (game.state !== 'recruiting') return reply('この募集は終了しています。');
+    if (action === 'lobby_help') return interaction.reply(getPlayGuide(game.settings));
+    if (action === 'lobby_share') {
+        const invite = `一緒に人狼やらない？ 下のリンクから「参加する / 退出」を押すと参加できるよ！\n${interaction.message.url}`;
+        return reply(`このチャンネルを見られる友達に、下の文をコピーして送ってください。自動で通知は送りません。\n\`\`\`\n${invite}\n\`\`\``);
+    }
+    if (interaction.user.id !== game.hostId) return reply('ゲーム開始とNPCの補充はホスト専用です。');
+    const { total, missing, reason } = getLobbyStatus(game);
+    if (action === 'game_start') return reason ? reply(reason) : undefined;
+    if (!missing || !game.players.length) return reply(reason || '開始に必要な人数は揃っています。');
+
+    // 二度押しでも人数を増やしすぎないよう、通信を待つ前に不足分を確定する。
+    game.scheduledSize = total + missing;
+    game.npcCount += missing;
+    return interaction.deferUpdate().then(async () => {
+        const payload = await getLobbyPayload(game, game.hostId);
+        if (games.get(interaction.channelId) === game && game.state === 'recruiting') {
+            await game.lobbyMessage.edit(payload);
+        }
+    });
 }

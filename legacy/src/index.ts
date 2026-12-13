@@ -13,7 +13,7 @@ import * as GameLogic from './gameLogic';
 import * as Messages from './messages';
 import * as DB from './db';
 import { games, getGame, hasGame, resetGame, findGameByUserId } from './state';
-import { openLobby } from './lobby';
+import { handleLobbyButton, openLobby } from './lobby';
 import { handleRecruitStartButton } from '../../src/recruit-start';
 import {
     handleRecruitCommand, handleRecruitSetupButton, handleRecruitSetupModal,
@@ -73,7 +73,8 @@ client.once('ready', async () => {
 
     
     const commands = [
-        new SlashCommandBuilder().setName('jinro').setDescription('人狼の募集ロビーを開始します'), // 🟢 追加
+        new SlashCommandBuilder().setName('jinro').setDescription('人狼の募集を開始します。1人でもNPCと遊べます')
+            .addBooleanOption(option => option.setName('guide').setDescription('募集せず、遊び方だけを自分に表示します')),
         new SlashCommandBuilder().setName('stats').setDescription('自分の戦績を表示します'), // 🟢 追加
         new SlashCommandBuilder().setName('ranking').setDescription('公開ランキングへの参加設定を変更します')
             .addSubcommand(s => s.setName('join').setDescription('公開ランキングに参加します'))
@@ -134,6 +135,11 @@ client.on('interactionCreate', async (interaction: Interaction) => {
     // Event controls stay usable after the previous match has been released.
     try {
         if (interaction.isButton()) {
+            const lobbyReply = handleLobbyButton(interaction);
+            if (lobbyReply) {
+                await lobbyReply;
+                return;
+            }
             if (interaction.customId.startsWith('next_recruit:')) {
                 const count = Number(interaction.customId.split(':')[1]);
                 if (Number.isInteger(count) && count >= 4 && count <= 15) {
@@ -213,6 +219,10 @@ client.on('interactionCreate', async (interaction: Interaction) => {
         try {
             switch (interaction.commandName) {
                 case 'jinro':
+                    if (interaction.options.getBoolean('guide')) {
+                        await interaction.reply(Messages.getPlayGuide());
+                        return;
+                    }
                     await openLobby(interaction);
                     return;
                 case 'recruit':

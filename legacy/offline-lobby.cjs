@@ -1,6 +1,8 @@
 const assert = require("node:assert/strict");
-const { ChannelType, GuildScheduledEventStatus } = require("discord.js");
+const { ChannelType, GuildScheduledEventStatus, MessageFlags } = require("discord.js");
 const { games, initGame, resetGame, findGameByUserId } = require("./dist/legacy/src/state.js");
+const { minimumPlayers, ROLE_MAP } = require("./dist/legacy/src/roles.js");
+const { getLobbyPayload, getPlayGuide } = require("./dist/legacy/src/messages.js");
 const phases = require("./dist/legacy/src/phase.js");
 const db = require("./dist/legacy/src/db.js");
 
@@ -38,11 +40,12 @@ module.exports = async function checkLobbies(client) {
     scheduledEvents: { create: async () => event, fetch: async () => event },
   };
 
-  async function interact(user, action, message, command = false) {
+  async function interact(user, action, message, command = false, guideOnly = false) {
     const interaction = {
       user, message, channel, channelId: channel.id, guild, guildId: "567890123456789012",
       customId: command ? undefined : action,
       commandName: command ? action : undefined,
+      options: { getBoolean: key => key === "guide" && guideOnly },
       isButton: () => !command,
       isChatInputCommand: () => command,
       isStringSelectMenu: () => false,
@@ -70,12 +73,87 @@ module.exports = async function checkLobbies(client) {
   try {
     db.getCurrentStreak = async () => 0;
     db.getPresets = async () => [];
+    const guide = await interact(guest, "jinro", null, true, true);
+    assert.equal(guide.ephemeral, true);
+    assert.match(JSON.stringify(guide.embeds[0].toJSON()), /NPCで補充/);
+    assert.equal(games.has(channel.id), false);
+    assert.equal(posts.length, 0);
     const old = initGame({ id: "old" }, host);
     old.state = "idle";
     assert.equal(findGameByUserId(host.id), null);
     await interact(host, "jinro", null, true);
     const lobby = games.get(channel.id);
     assert.equal(lobby.hostId, host.id);
+    const msg = lobby.lobbyMessage;
+    const button = (id, payload = msg.payload) =>
+      payload.components.flatMap(row => row.toJSON().components).find(c => c.custom_id === id);
+    assert.match(msg.payload.embeds[0].toJSON().description, /あと3人/);
+    assert.equal(button("game_start").disabled, true);
+    assert.match(button("npc_fill").label, /\+3/);
+
+    const rules = await interact(guest, "lobby_help", msg);
+    assert.equal(rules.ephemeral, true);
+    assert.match(rules.embeds[0].toJSON().description, /占い師/);
+    assert.doesNotMatch(rules.embeds[0].toJSON().description, /霊能者|Host|Guest/);
+    const share = await interact(guest, "lobby_share", msg);
+    assert.equal(share.flags, MessageFlags.Ephemeral);
+    assert.ok(share.content.includes(msg.url));
+    assert.deepEqual(share.allowedMentions.parse, []);
+    assert.equal(posts.length, 1);
+    assert.equal(lobby.players.length, 1);
+
+    const refused = await interact(guest, "npc_fill", msg);
+    assert.match(refused.content, /ホスト/);
+    assert.equal(lobby.npcCount, 0);
+    await Promise.all([interact(host, "npc_fill", msg), interact(host, "npc_fill", msg)]);
+    assert.equal(lobby.state, "recruiting");
+    assert.equal(lobby.npcCount, 3);
+    assert.equal(button("game_start").disabled, false);
+    assert.equal(button("npc_fill").disabled, true);
+    await interact(guest, "join_leave", msg);
+    assert.equal(lobby.npcCount, 2);
+    assert.equal(lobby.players.length, 2);
+    await interact(host, "join_leave", msg);
+    assert.equal(lobby.players.length, 1);
+    assert.equal(lobby.npcCount, 3);
+    await interact(host, "npc_add", msg);
+    assert.equal(lobby.scheduledSize, undefined);
+    assert.equal(lobby.npcCount, 4);
+
+    const settings = lobby.settings;
+    const fiveSlots = ["seer", "medium", "guard", "freemason"];
+    const nineSlots = [...fiveSlots, "madman", "coroner", "mayor", "baker"];
+    for (const [roles, wolfMode, minimum] of [
+      [["seer", "loquacious"], "auto", 4],
+      [fiveSlots, "auto", 7],
+      [nineSlots, "auto", 12],
+      [["seer"], 2, 5],
+      [["seer"], 3, 7],
+      [[...nineSlots, "fanatic", "cat", "thief"], "auto", 15],
+      [Object.keys(ROLE_MAP), "auto", null],
+    ]) {
+      const test = { ...lobby, settings: { ...settings, roles, wolfMode } };
+      assert.equal(minimumPlayers(test.settings), minimum);
+      getPlayGuide(test.settings).embeds[0].toJSON();
+      const payload = await getLobbyPayload(test, host.id);
+      assert.equal(button("game_start", payload).disabled, minimum === null || minimum > 5);
+      if (minimum === null) {
+        assert.equal(button("npc_fill", payload).disabled, true);
+        assert.match(payload.embeds[0].toJSON().description, /役職を減らし/);
+      } else {
+        assert.equal(phases.decideRoles(test, minimum).length, minimum);
+      }
+    }
+    const withWhiteWolf = { ...settings, roles: ["white_wolf"] };
+    assert.equal(minimumPlayers(withWhiteWolf, 4), 5);
+    assert.equal(minimumPlayers(withWhiteWolf, 5), 5);
+    assert.equal(minimumPlayers(withWhiteWolf, 6), 7);
+    assert.equal(minimumPlayers(withWhiteWolf, 7), 7);
+    lobby.settings = { ...settings, roles: fiveSlots };
+    lobby.npcCount = 5;
+    const blocked = await interact(host, "game_start", msg);
+    assert.match(blocked.content, /あと1人/);
+    assert.equal(lobby.state, "recruiting");
     const duplicate = await interact(guest, "jinro", null, true);
     assert.match(duplicate.content, /募集中/);
     assert.equal(games.get(channel.id), lobby);
@@ -99,6 +177,9 @@ module.exports = async function checkLobbies(client) {
     assert.equal(game.npcCount, 14);
     assert.equal(posts.filter(post => post.payload.allowedMentions).length, 1);
     assert.deepEqual(posts.at(-1).payload.allowedMentions.users, [guest.id]);
+    const stale = await interact(host, "npc_fill", { id: "older-lobby" });
+    assert.match(stale.content, /古い募集/);
+    assert.equal(game.npcCount, 14);
     await interact(guest, "join_leave", lobby.lobbyMessage);
     assert.equal(game.players.length, 1);
     await interact(guest, "join_leave", game.lobbyMessage);
@@ -137,7 +218,7 @@ module.exports = async function checkLobbies(client) {
     await interact(host, "game_start", game.lobbyMessage);
     assert.equal(games.has(channel.id), false);
     assert.equal(nights, 1);
-    console.log("PASS: recruitment, duplicate starts, DM retry, rematch and reset.");
+    console.log("PASS: help, sharing, NPC fill, role limits, recruitment, duplicate starts, DM retry, rematch and reset.");
   } finally {
     phases.startNightPhase = originalNight;
     db.getCurrentStreak = originalStreak;
