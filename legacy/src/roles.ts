@@ -1,6 +1,8 @@
 // src/roles.ts
 // 🎭 役職のデータと、陣営判定などのヘルパー関数を管理するファイル
 
+import type { Settings } from './types';
+
 export const ROLE_MAP: Record<string, string> = { 
     'seer': '占い師', 'medium': '霊能者', 'guard': '騎士', 'madman': '狂人', 
     'fanatic': '狂信者', 'freemason': '共有者', 'coroner': '検死官', 'mayor': '市長', 
@@ -12,6 +14,32 @@ export const ROLE_MAP: Record<string, string> = {
     'white_wolf': '白狼',
     'cursed': '呪われた村人'
 };
+
+export const MAX_PLAYERS = 15;
+
+// ロビーと配役の両方で同じ枠を数える。残りの枠は村人。
+export function requiredRoles(settings: Settings, total: number): string[] {
+    const wolves = settings.wolfMode === 'auto'
+        ? (total >= 11 ? 3 : total >= 6 ? 2 : 1)
+        : settings.wolfMode;
+    const roles = Array<string>(wolves).fill(settings.loquaciousMode ? '饒舌な人狼' : '人狼');
+    for (const key of settings.roles) {
+        if (key === 'loquacious' || !ROLE_MAP[key]) continue;
+        roles.push(ROLE_MAP[key]);
+        if (key === 'freemason') roles.push(ROLE_MAP[key]);
+    }
+    return roles;
+}
+
+// 参加者が増えると自動の人狼数も変わる。白狼を含めて人狼が半数に
+// 達する人数（例: 自動＋白狼の6人）を飛ばし、今から開始できる人数を探す。
+export function minimumPlayers(settings: Settings, current = 0): number | null {
+    for (let total = Math.max(4, current); total <= MAX_PLAYERS; total++) {
+        const roles = requiredRoles(settings, total);
+        if (roles.length <= total && roles.filter(isActualWolf).length * 2 < total) return total;
+    }
+    return null;
+}
 
 /** 役職名の配列を、日本語のカンマ区切り文字列に変換する関数 */
 export function translateRoles(roles: string[]): string {
