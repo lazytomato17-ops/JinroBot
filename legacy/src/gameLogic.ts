@@ -1,11 +1,11 @@
 // src/gameLogic.ts
-import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, TextChannel } from 'discord.js';
+import { ButtonInteraction, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, TextChannel } from 'discord.js';
 import * as dotenv from 'dotenv';
 dotenv.config();
 import * as Messages from './messages';
 import * as DB from './db';
 import * as Phases from './phase';
-import { getGame, initGame, resetGame, findGameByUserId, moveGameChannel } from './state';
+import { games, getGame, resetGame, findGameByUserId } from './state';
 import { generateGameSummary } from './aiUtils';
 import * as NPC from './npcLogic';
 import { GameState, Player } from './types';
@@ -18,7 +18,7 @@ const PERSONALITIES = [
     'logical', 'cautious', 'ninja', 'chuuni', 'dio'
 ];
 const activeInteractions = new Set<string>();
-const verifiedDmUsers = new Set<string>();
+const lobbyButtons = new Set(['game_start', 'join_leave', 'npc_add', 'npc_remove', 'lobby_cancel', 'open_settings', 'lobby_preset']);
 
 const PRESET_LABELS: Record<string, string> = {
     preset_standard:  '【スタンダード】',
@@ -60,8 +60,13 @@ export async function handleInteraction(interaction: any) {
     if (!interaction.isButton() && !interaction.isStringSelectMenu() && !interaction.isModalSubmit()) return;
 
     // 連打対策バリア
-    const lockKey = `${interaction.user.id}_${interaction.customId}`;
-    if (activeInteractions.has(lockKey)) return;
+    const lockKey = [interaction.message?.id, interaction.user.id, interaction.customId].join(':');
+    if (activeInteractions.has(lockKey)) {
+        if (lobbyButtons.has(interaction.customId) || interaction.customId === 'role_retry') {
+            await interaction.deferUpdate().catch(() => {});
+        }
+        return;
+    }
     activeInteractions.add(lockKey);
     setTimeout(() => activeInteractions.delete(lockKey), 500);
 
@@ -78,6 +83,36 @@ export async function handleInteraction(interaction: any) {
         game = getGame(interaction.channel.id);
         if (!game.channel && interaction.channel) game.channel = interaction.channel;
         if (!game.hostId) game.hostId = interaction.user.id;
+    }
+
+    const action = interaction.customId;
+    if (lobbyButtons.has(action) || action === 'role_retry' || action === 'role_cancel') {
+        if (!game.lobbyMessage || interaction.message?.id !== game.lobbyMessage.id) {
+            return interaction.reply({ content: '古い募集画面です。最新のロビーを開いてください。', ephemeral: true });
+        }
+        if (action === 'role_retry' || action === 'role_cancel') {
+            if (game.state !== 'waitingForDM') {
+                return interaction.reply({ content: '現在は再送待ちではありません。', ephemeral: true });
+            }
+            if (action === 'role_cancel') {
+                if (interaction.user.id !== game.hostId) {
+                    return interaction.reply({ content: 'ホストだけが中止できます。', ephemeral: true });
+                }
+                resetGame(game.channel.id, true);
+                return interaction.update({ content: '開始を中止しました。配布された役職は無効です。', components: [] });
+            }
+            if (interaction.user.id !== game.hostId && !game.players.some(p => !p.isNpc && p.id === interaction.user.id)) {
+                return interaction.reply({ content: '参加者だけが再送できます。', ephemeral: true });
+            }
+            return beginMatch(game, interaction, true);
+        }
+        if (game.state !== 'recruiting') {
+            return interaction.reply({ content: 'この募集は終了しています。', ephemeral: true });
+        }
+    }
+
+    if ((action === 'game_rematch' || action === 'game_force_reset') && interaction.message?.id !== game.resultMessageId) {
+        return interaction.reply({ content: '最新の試合結果から操作してください。', ephemeral: true });
     }
 
     const allowedWhenIdle = ['game_rematch', 'game_ai_analyze', 'select_profile_color', 'select_profile_title', 'game_delete_room', 'game_force_reset', 'show_timeline'];
@@ -121,11 +156,28 @@ export async function handleInteraction(interaction: any) {
             if (!game?.players?.length) {
                 return interaction.reply({ content: '🔄 **Botの再起動（または更新）が行われたため、前回のデータがリセットされました！**\nお手数ですが、`/jinro` コマンドで新しく村を建て直してください', ephemeral: true });
             }
-            resetGame(interaction.channel.id, false);
-            await interaction.reply({ content: '🔄 再戦準備中...', ephemeral: true });
-            if (game.channel) {
-                game.lobbyMessage = await game.channel.send(await Messages.getLobbyPayload(game, game.hostId, interaction.member));
+            if (interaction.user.id !== game.hostId && !game.players.some(p => p.id === interaction.user.id)) {
+                return interaction.reply({ content: '前の試合の参加者だけが再戦できます。', ephemeral: true });
             }
+            if (findGameByUserId(game.hostId) || findGameByUserId(interaction.user.id)) {
+                return interaction.reply({ content: 'ホストまたはあなたが別の村に参加しています。', ephemeral: true });
+            }
+            game.players = game.players.filter(p => p.isNpc || !findGameByUserId(p.id));
+            resetGame(interaction.channel.id, false);
+            try {
+                await interaction.deferReply({ ephemeral: true });
+                const payload = await Messages.getLobbyPayload(game, game.hostId);
+                if (games.get(game.channel.id) !== game) return interaction.editReply('再戦を中止しました。');
+                game.lobbyMessage = await game.channel.send(payload);
+                if (games.get(game.channel.id) !== game) {
+                    await game.lobbyMessage.edit({ components: [] }).catch(() => {});
+                    return interaction.editReply('再戦を中止しました。');
+                }
+            } catch (error) {
+                if (games.get(game.channel.id) === game) resetGame(game.channel.id, true);
+                throw error;
+            }
+            await interaction.editReply('再戦ロビーを作成しました。');
             return;
         }
 
@@ -250,7 +302,14 @@ export async function handleInteraction(interaction: any) {
         // ── 募集中ロビー ──────────────────────────────────────────
         if (game.state === 'recruiting') {
             const updatePublicLobby = async () => {
-                if (game.lobbyMessage) await game.lobbyMessage.edit(await Messages.getLobbyPayload(game, game.hostId, interaction.member)).catch(() => {});
+                const payload = await Messages.getLobbyPayload(game, game.hostId);
+                if (games.get(game.channel.id) === game && game.state === 'recruiting') {
+                    await game.lobbyMessage?.edit(payload);
+                }
+            };
+            const refreshLobby = async () => {
+                await interaction.deferUpdate();
+                await updatePublicLobby();
             };
 
             const hostOnlyActions = [
@@ -270,6 +329,9 @@ export async function handleInteraction(interaction: any) {
                 if (preset.startsWith('load_preset_')) {
                     const presetName = preset.replace('load_preset_', '');
                     const userPresets = await DB.getPresets(interaction.user.id);
+                    if (game.state !== 'recruiting' || games.get(game.channel.id) !== game) {
+                        return interaction.reply({ content: 'この募集は終了しています。', ephemeral: true });
+                    }
                     const found = userPresets.find(p => p.name === presetName);
                     if (found) {
                         game.settings = { ...found.settings, roles: [...(found.settings.roles || [])] };
@@ -319,9 +381,10 @@ export async function handleInteraction(interaction: any) {
 
                 if (targetTotal > 0) {
                     const currentHumans = game.players.filter((p: Player) => !p.isNpc).length;
-                    game.npcCount = Math.max(0, targetTotal - currentHumans);
+                    game.scheduledSize = undefined;
+                    game.npcCount = Math.max(0, Math.min(15, targetTotal) - currentHumans);
                 }
-                return interaction.update(await Messages.getLobbyPayload(game, game.hostId, interaction.member));
+                return await refreshLobby();
             }
 
 
@@ -340,23 +403,29 @@ export async function handleInteraction(interaction: any) {
                     if (existing && existing.channel?.id !== game.channel?.id) {
                         return interaction.reply({ content: `⚠️ あなたは既に別の村（<#${existing.channel?.id}>）に参加しています。\nあちらの村を退出するか、ゲームが終了してから参加してください。`, flags: ['Ephemeral'] });
                     }
-                    if (game.players.length + game.npcCount >= 15) return interaction.reply({ content: '⚠️ 参加人数の上限に達しています。', flags: ['Ephemeral'] });
+                    const occupied = game.scheduledSize ? game.players.length : game.players.length + game.npcCount;
+                    if (occupied >= 15) return interaction.reply({ content: '⚠️ 参加人数の上限に達しています。', flags: ['Ephemeral'] });
                     game.players.push({ id: interaction.user.id, user: interaction.user, name: interaction.user.username, isNpc: false, settings: undefined });
                 } else {
                     game.players.splice(idx, 1);
                 }
-                return interaction.update(await Messages.getLobbyPayload(game, game.hostId, interaction.member));
+                if (game.scheduledSize) {
+                    game.npcCount = Math.max(0, game.scheduledSize - game.players.length);
+                }
+                return await refreshLobby();
             }
 
             // ── NPC 追加/削除 ──
             if (interaction.customId === 'npc_add') {
                 if (game.players.length + game.npcCount >= 15) return interaction.reply({ content: '⚠️ 人数上限に達しています。', ephemeral: true });
+                game.scheduledSize = undefined;
                 game.npcCount++;
-                return interaction.update(await Messages.getLobbyPayload(game, game.hostId, interaction.member));
+                return await refreshLobby();
             }
             if (interaction.customId === 'npc_remove') {
+                game.scheduledSize = undefined;
                 if (game.npcCount > 0) game.npcCount--;
-                return interaction.update(await Messages.getLobbyPayload(game, game.hostId, interaction.member));
+                return await refreshLobby();
             }
 
             // ── 設定タブ ──
@@ -420,17 +489,7 @@ export async function handleInteraction(interaction: any) {
                     return interaction.reply({ content: `⚠️ **設定エラー**\n役職の枠数（${requiredRolesCount}枠）が、現在の参加人数（${total}人）をオーバーしています。\n設定から役職を減らすか、参加者（またはNPC）を増やしてください。`, ephemeral: true });
                 }
 
-                const humanCount = game.players.filter((p: Player) => !p.isNpc).length;
-                if (game.settings.matchType === 'ranked' && humanCount < 2) {
-                    game.settings.matchType = 'casual';
-                    (game as any).downgradeMessage = true;
-                }
-
-                game.state = 'playing';
-                await interaction.deferUpdate();
-                await interaction.editReply({ content: '**🐺 ゲームを開始します...**', components: [], embeds: [] });
-                startGame(game, interaction).catch(e => console.error('startGameエラー:', e));
-                return;
+                return beginMatch(game, interaction, false);
             }
         }
 
@@ -448,7 +507,7 @@ export async function handleInteraction(interaction: any) {
 // ============================================================
 // ゲーム開始処理
 // ============================================================
-async function startGame(game: GameState, interaction: any) {
+async function prepareRoles(game: GameState): Promise<void> {
     const finalPlayers = [...game.players];
     for (let i = 0; i < game.npcCount; i++) {
         finalPlayers.push({
@@ -465,12 +524,13 @@ async function startGame(game: GameState, interaction: any) {
     const streakMessages = (await Promise.all(
         finalPlayers.map(async p => {
             if (p.isNpc) return null;
-            const s = await DB.getCurrentStreak(p.id);
+            const s = await DB.getCurrentStreak(p.id).catch(() => 0);
             return s >= 2 ? `🔥 **${p.name}** は現在 **${s}連勝中** です！` : null;
         })
     )).filter(Boolean);
     const streakAnnounce = streakMessages.length ? `\n${streakMessages.join('\n')}\n` : '';
 
+    if (games.get(game.channel.id) !== game) return;
     const total = finalPlayers.length;
     const rolesSource = Phases.decideRoles(game, total);
 
@@ -497,29 +557,77 @@ async function startGame(game: GameState, interaction: any) {
     }));
     Phases.setupSpecialRoles(game, total);
 
-    if ((game as any).downgradeMessage) {
-        await game.channel?.send('⚠️ **人数が足りないため、自動的に「練習試合」として開始します。**\n(ランクマッチには人間プレイヤーが最低2人必要です)');
-        delete (game as any).downgradeMessage;
-    }
-
-    // 役職DMを全員に送信
-    game.players.forEach((p: Player) => {
-        if (p.isNpc) return;
-        const alliesNames = (Roles.ROLE_CATALOG[p.role as string]?.isWolfCount || p.role === '狂信者')
-            ? game.players.filter((x: Player) => Roles.ROLE_CATALOG[x.role as string]?.isWolfCount && x.id !== p.id).map((x: Player) => x.name)
-            : [];
-        // ★修正：メタ読み防止のため、初日のRoleCardでは恋人の名前をnullにして隠す（夜に別途DMで通知する）
-        const partnerName = null; 
-        p.user?.send({ embeds: [Messages.createRoleCard(p, alliesNames, partnerName)] }).catch(e => console.error('DM Error:', e.message));
-    });
-
     let startMessage = `🌙 **ゲーム開始**\n参加: ${total}名\n📜 **内訳**: ${roleBreakdown}`;
     if (streakAnnounce) {
         startMessage += `${streakAnnounce}`;
     }
 
-    await game.channel?.send({ content: startMessage });
+    const humans = game.players.filter(p => !p.isNpc);
+    if (game.settings.matchType === 'ranked' && humans.length < 2) {
+        game.settings.matchType = 'casual';
+        startMessage = '人間が2人未満のため練習試合に切り替えました。\n' + startMessage;
+    }
+    game.startAnnouncement = startMessage;
+    game.pendingRoleDMs = new Set(humans.map(p => p.id));
+}
 
+async function beginMatch(game: GameState, interaction: ButtonInteraction, retry: boolean) {
+    game.state = 'dealing';
+    const current = () => games.get(game.channel.id) === game;
+    try {
+        await interaction.deferUpdate();
+        if (!current()) return;
+        await interaction.editReply({
+            content: retry ? '未着の役職DMを再送しています。' : '役職を配っています。DMを確認してください。',
+            components: [], embeds: [],
+        });
+        if (!current()) return;
+        if (!retry) await prepareRoles(game);
+        if (!current()) return;
+        const pending = game.pendingRoleDMs;
+        if (!pending || !game.startAnnouncement) throw new Error('Missing role delivery state');
+        await Promise.all(game.players.filter(p => pending.has(p.id)).map(async p => {
+            const allies = Roles.isActualWolf(p.role ?? '') || p.role === '狂信者'
+                ? game.players.filter(x => Roles.isActualWolf(x.role ?? '') && x.id !== p.id).map(x => x.name)
+                : [];
+            const card = Messages.createRoleCard(p, allies, null);
+            if (await Messages.safeDM(p.user, { embeds: [card] })) pending.delete(p.id);
+        }));
+        if (!current()) return;
+        if (pending.size) {
+            const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+                new ButtonBuilder().setCustomId('role_retry').setLabel('未着分を再送').setStyle(ButtonStyle.Primary),
+                new ButtonBuilder().setCustomId('role_cancel').setLabel('開始を中止').setStyle(ButtonStyle.Secondary),
+            );
+            await interaction.editReply({
+                content: '役職DMが届いていない人がいます。DMを受け取れる設定にして「未着分を再送」を押してください。全員に届くと開始します。',
+                embeds: [], components: [row],
+            });
+            if (current()) game.state = 'waitingForDM';
+            return;
+        }
+        await interaction.editReply({ content: game.startAnnouncement, components: [], embeds: [] });
+        if (!current()) return;
+        game.pendingRoleDMs = undefined;
+        game.startAnnouncement = undefined;
+        game.state = 'playing';
+        await startFirstNight(game);
+    } catch (error) {
+        if (!current()) return;
+        console.error('Game preparation failed:', error);
+        if (!interaction.deferred) {
+            game.state = retry ? 'waitingForDM' : 'recruiting';
+            return;
+        }
+        resetGame(game.channel.id, true);
+        await game.wolfChannel?.delete().catch(() => {});
+        const content = '開始に失敗しました。配布済みの役職は無効です。/jinro でもう一度募集してください。';
+        await interaction.editReply({ content, components: [], embeds: [] })
+            .catch(() => Messages.safeSend(game.channel, content));
+    }
+}
+
+async function startFirstNight(game: GameState) {
     const wolfTeamIds = game.players
         .filter((p: Player) => !p.isNpc && (Roles.isActualWolf(p.role as string) || p.role === '分断者'))
         .map((p: Player) => p.id);
@@ -543,8 +651,12 @@ async function startGame(game: GameState, interaction: any) {
         }
     }
 
+    if (games.get(game.channel.id) !== game) {
+        await game.wolfChannel?.delete().catch(() => {});
+        return;
+    }
     game.dayCount = 0;
-    Phases.startNightPhase(game);
+    await Phases.startNightPhase(game);
 }
 
 export async function showStats(userId: string, interaction: any) { await DB.showStats(userId, interaction); }

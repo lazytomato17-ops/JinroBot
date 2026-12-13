@@ -1843,7 +1843,7 @@ async function replyLobbyError(
 export async function createLobby(
   interaction: ChatInputCommandInteraction | ButtonInteraction,
   options: CreateLobbyOptions = {},
-): Promise<void> {
+): Promise<boolean> {
   if (
     !interaction.inGuild() ||
     interaction.channel?.type !== ChannelType.GuildText
@@ -1852,7 +1852,7 @@ export async function createLobby(
       interaction,
       "サーバーのテキストチャンネルで実行してください。",
     );
-    return;
+    return false;
   }
 
   const existing = gameForChannelId(interaction.channelId);
@@ -1866,7 +1866,7 @@ export async function createLobby(
       interaction,
       "このチャンネルでは既にゲームが進行中です。",
     );
-    return;
+    return false;
   }
 
   const participantUsers = [interaction.user];
@@ -1966,11 +1966,12 @@ export async function createLobby(
           components: [],
         })
         .catch(() => undefined);
-      return;
+      return false;
     }
     game.lobbyMessage = lobbyMessage;
     const analytics = analyticsSnapshot(game);
     queueAnalytics(game, () => recordLobbyOpened(analytics));
+    return true;
   } catch (error) {
     if (isActiveGame(game)) {
       clearGameTimers(game);
@@ -1988,6 +1989,7 @@ export async function createLobby(
         .catch(() => undefined);
     }
     console.error("Lobby creation failed:", error);
+    return false;
   }
 }
 

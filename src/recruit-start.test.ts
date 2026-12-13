@@ -62,17 +62,14 @@ describe("scheduled event lobby start", () => {
       }),
       editReply: vi.fn().mockResolvedValue(undefined),
       followUp: vi.fn().mockResolvedValue(undefined),
-      fetchReply: vi.fn().mockResolvedValue({
-        content: "ロビーを作成しました。参加者：1人",
-        embeds: [],
-      }),
       reply: vi.fn().mockResolvedValue(undefined),
     };
     mockedCreateLobby.mockImplementation(async () => {
       calls.push("lobby");
+      return true;
     });
 
-    await handleRecruitStartButton(interaction as never);
+    await handleRecruitStartButton(interaction as never, createLobby);
 
     expect(calls).toEqual(["defer", "event", "subscribers", "lobby"]);
     expect(interaction.deferReply).toHaveBeenCalledWith({

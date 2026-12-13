@@ -169,7 +169,7 @@ describe("初回ガイド", () => {
       },
     } as unknown as ButtonInteraction;
 
-    await expect(createLobby(interaction)).resolves.toBeUndefined();
+    await expect(createLobby(interaction)).resolves.toBe(false);
 
     expect(editedReplies).toHaveLength(1);
     expect(editedReplies[0].content).toContain("この募集を終了しました");

@@ -4,9 +4,9 @@ WORKDIR /app
 COPY legacy/package.json legacy/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
-COPY legacy/tsconfig.json legacy/offline-smoke.cjs ./legacy/
+COPY legacy/tsconfig.json legacy/offline-smoke.cjs legacy/offline-lobby.cjs ./legacy/
 COPY legacy/src ./legacy/src
-COPY src/ranking.ts ./src/ranking.ts
+COPY src/ranking.ts src/scheduled-event.ts src/recruit-start.ts ./src/
 RUN npx --no-install tsc -p legacy/tsconfig.json && node legacy/offline-smoke.cjs
 
 FROM node:22-bookworm-slim AS runner

@@ -484,7 +484,8 @@ function setupSessionForInteraction(
 }
 
 export async function handleRecruitCommand(
-  interaction: ChatInputCommandInteraction,
+  interaction: ChatInputCommandInteraction | ButtonInteraction,
+  targetPlayerCount = DEFAULT_TARGET_PLAYER_COUNT,
 ): Promise<void> {
   if (
     !interaction.inGuild() ||
@@ -556,7 +557,7 @@ export async function handleRecruitCommand(
     guildId: interaction.guildId,
     channelId: interaction.channelId,
     eventName: "人狼ゲーム",
-    targetPlayerCount: DEFAULT_TARGET_PLAYER_COUNT,
+    targetPlayerCount,
     startAt: defaultRecruitStartAt(),
     createdAt: now,
     creating: false,
@@ -753,7 +754,7 @@ export async function handleRecruitSetupButton(
     event = await interaction.guild.scheduledEvents.create({
       name: session.eventName,
       description: [
-        "Tomatobotの人狼募集です。",
+        "JinroBotの人狼募集です。",
         "「興味あり」は開始通知の登録です。参加確定ではありません。",
         `予定人数：${session.targetPlayerCount}人（最大${MAX_PLAYER_COUNT}人）`,
         `開催チャンネル：<#${session.channelId}>`,
