@@ -7,8 +7,28 @@
 
 ## ローカルで文章を言い換える場合
 
-同じマシンで [Ollama](https://docs.ollama.com/api/chat) と [Qwen3 1.7B](https://ollama.com/library/qwen3:1.7b) を起動し、Botの環境変数に `JINRO_LOCAL_LLM=1` を設定します。接続先は同じネットワーク名前空間の `127.0.0.1:11434` に限定しています。既存のRender用コンテナにはOllamaもモデルも含まれていません。手元のPCでOllamaを起動してもRenderからは接続できません。
+Botと同じPCで [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) と [Qwen3 0.6B Q8_0](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/main) を使えます。モデルは約640 MBです。実行時には重みのほかに作業用メモリが必要です。標準のDockerイメージには同梱しません。
 
-モデルには名前を記号に置き換えた下書きだけを渡します。質問原文や試合ログは渡しません。数字や白黒、対象の記号などが変わった場合は下書きを使います。意味の変化をすべて検出できるわけではありません。応答期限はNPCが1.8秒、MVPが3.2秒です。失敗時はログに `[commentary] local model fallback` と原因を1分に1回まで記録します。
+1. llama.cpp の配布物を展開し、モデルファイルを同じディレクトリに置きます。WindowsのPowerShellではそのディレクトリで次を実行します。Linuxでは実行ファイル名を `./llama-server` に変更します。
 
-`legacy` ディレクトリで `npm run build && node --test offline-round.cjs` を実行すると、質問の言い換えや話題の引き継ぎ、モデルの模擬応答を確認できます。
+   ```powershell
+   .\llama-server.exe -m Qwen3-0.6B-Q8_0.gguf --host 127.0.0.1 --port 18083 -a jinro -c 2048 -np 1 -t 2 -tb 2 --jinja
+   ```
+
+2. サーバーの起動後に別のターミナルで `legacy` ディレクトリを開き、次のコマンドを順に実行します。Node.js 22以上が必要です。
+
+   ```sh
+   npm ci --ignore-scripts
+   npm run build
+   node check-local-ai.cjs
+   ```
+
+   テストでは架空の例文だけを使います。Discordにもデータベースにも接続しません。生成結果が原文と異なり、検査を通った場合だけ「言い換え」と表示します。全件が原文のときは終了コード1になります。
+
+3. Botで使用する場合は同じPCで動くBotのプロセスに `JINRO_LOCAL_LLM=1` を指定します。接続先は同じネットワーク名前空間の `127.0.0.1:18083` に固定しています。別のマシンで動くBotには届きません。
+
+## どの文章が変わるか
+
+NPCの占い判定や役職を含む発言は固定します。ほかの発言とMVPコメントは匿名の下書きだけを渡します。質問原文、プレイヤー名、試合ログは渡しません。数字、白黒、対象の記号などの変化や、質問と回答の取り違えを検査します。意味の変化をすべて検出できるわけではありません。
+
+NPCは4秒、MVPは6秒まで待ちます。応答が遅い場合や検査を通らない場合は下書きを使います。ログには `[commentary] local model fallback` と原因を1分に1回まで記録します。通常の `node --test offline-round.cjs` は模擬応答のみで実行できます。
