@@ -286,7 +286,7 @@ test("local model sees public anonymous drafts only and bad responses keep the o
   t.mock.method(globalThis, "fetch", async (url, options) => {
     calls.push({ url, options });
     if (!text) throw Error("offline");
-    return Response.json({ done: true, message: { content: text } });
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: text } }] });
   });
   const mvp = { name: "hidden-name", role: "占い師", reason: "占いで黒判定" };
   assert.match(await generateMvpComment(mvp, ["secret-history"]), /^「.*黒.*」$/);
@@ -298,22 +298,28 @@ test("local model sees public anonymous drafts only and bad responses keep the o
   text = quoted;
   assert.equal(await generateMvpComment(mvp, ["secret-history"]), quoted);
   assert.equal(calls.length, 2);
-  const draft = "【A】に黒が出てるけど、まだ決めてない。";
-  for (text of ["@everyone 【A】に黒が出たよ。", "【A】の白は信じてるよ。", "【B】に黒が出たよ。", ""]) {
+  const claim = "【A】に黒が出てるけど、まだ決めてない。";
+  assert.equal(await polish("npc", claim), claim);
+  assert.equal(calls.length, 2);
+  const draft = "今のところ【A】に入れるつもり。";
+  for (text of ["@everyone 【A】に入れよう。", "【A】の白は信じてるよ。", "今のところ【B】に入れるよ。", "【A】に入れると良い。", "【A】に入るようですね。", ""]) {
     assert.equal(await polish("npc", draft), draft);
   }
+  const reason = "昨日の票だよ。自分のどこが怪しかったのか、理由を聞いておきたい。";
+  text = "昨日の票を確認して、自分のどこが怪しいのか、理由を教えてあげたい。";
+  assert.equal(await polish("npc", reason), reason);
   const game = discussionTable();
   game.players[1].name = "🤖NPC1";
   game.players[2].name = "hidden-name";
   game.evidence.push({ type: "divine", day: 2, visible: true, from: "b", target: "c", result: true });
   await startDayPhase(game);
-  text = "【C】を占ったよ。結果は黒だった。";
-  assert.match((await ask(game, "NPC1、誰が怪しい？secret-question")).content, /hidden-nameを占ったよ/);
+  text = "【C】にしようと思ってるよ。";
+  assert.match((await ask(game, "NPC1、誰に投票する？secret-question")).content, /hidden-nameにしよう/);
   for (const { url, options } of calls) {
-    assert.equal(url, "http://127.0.0.1:11434/api/chat");
+    assert.equal(url, "http://127.0.0.1:18083/v1/chat/completions");
     assert.equal(options.redirect, "error");
     assert.ok(options.signal instanceof AbortSignal);
-    assert.equal(JSON.parse(options.body).model, "qwen3:1.7b");
+    assert.equal(JSON.parse(options.body).model, "jinro");
     assert.doesNotMatch(options.body, /hidden-name|secret-history|secret-question|NPC1/);
   }
 });
