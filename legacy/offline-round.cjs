@@ -243,7 +243,6 @@ test("discussion lines resolve the target for all NPC voices and unknown reasons
 
 test("private and public seer announcements quote only the message body", () => {
   const { fill, MSG } = require("./dist/legacy/src/gameConfig.js");
-  const { createRoleCard } = require("./dist/legacy/src/messages.js");
   const vars = { seer: "A", target: "B", today: "B", result: "人狼🐺", pastResults: "1日目　Cは人間でした。\n" };
   for (const template of [MSG.night.results.seerResult, MSG.night.results.fakeResult, MSG.night.forced.seer,
       MSG.roleActions.seerCo, MSG.roleActions.seerCoWithHistory]) {
@@ -252,7 +251,13 @@ test("private and public seer announcements quote only the message body", () => 
     assert.doesNotMatch(text, /[{}]/);
   }
   assert.match(fill(MSG.roleActions.seerCoWithHistory, vars), /占い師CO.*\n「1日目.*\n昨夜.*」$/);
-  assert.match(createRoleCard({ role: "騎士" }, [], null).toJSON().description, /今夜.*自分以外の1人/);
+});
+
+test("role cards describe abilities without adding dialogue", () => {
+  const { createRoleCard } = require("./dist/legacy/src/messages.js");
+  const description = role => createRoleCard({ role }, [], null).toJSON().description;
+  assert.equal(description("村人"), "議論と投票で人狼を探します。");
+  assert.equal(description("騎士"), "毎晩、自分以外の1人を人狼の襲撃から守ることができます。");
 });
 
 test("MVP fallback uses the full timeline and never echoes the score label", async () => {
