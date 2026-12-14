@@ -1,7 +1,7 @@
 import { escapeMarkdown, type MessageCollector, type Message, type TextChannel } from 'discord.js';
 import { games } from './state';
 import { discussionVoice, fill, MSG } from './gameConfig';
-import { polish } from './commentary';
+import { polish, quoteLine } from './commentary';
 import { rememberRead } from './npcLogic';
 import type { GameState, Player } from './types';
 
@@ -29,7 +29,7 @@ export function discuss(game: GameState, speaker: Seat, name = display): Read {
     const myBlack = candidates.find(p => own.some(e => e.result && e.target === p.id));
     if (myBlack) return {
         target: myBlack, why: '自分で占って黒が出たから。ほかの人の推測より、その結果を優先してる。', text: `${name(myBlack)}。占ったら黒だったよ。`,
-        rebuttal: 'その結果は違うよ。ほかに占い師いない？',
+        rebuttal: 'え、こっちに黒？ その結果は違うよ。ほかに占い師いない？',
     };
     const accuser = candidates.find(p => claims.some(e => e.from === p.id && e.target === speaker.id && e.result));
     if (accuser) return {
@@ -74,7 +74,7 @@ export function discuss(game: GameState, speaker: Seat, name = display): Read {
     const target = pick(gray);
     if (gray.length === 1 && claims.length) return {
         target, why: '今日の占いで白が出た人と占い師を外すと、候補が一人になったんだよね。', text: `${suspect(target)}占いを信じるなら、ほかに候補が残ってないんだよね。`,
-        rebuttal: 'その占いを信じていい理由って何かある？',
+        rebuttal: 'ちょっと待って。そもそも、どうしてその占いを信じたの？',
     };
     return {
         target, text: suspect(target) + pick(['まだ勘だけど、そっちは誰だと思う？', '決め手はないから、意見を聞いてから決めたい。']),
@@ -174,7 +174,7 @@ class Conversation {
             if (target) return { text: `昨日の最後の投票は${label(target)}に入れたよ。` };
             return { text: vote === 'skip' ? '昨日は処刑なしに入れたよ。' : '昨日の票は記録に残ってないみたい。' };
         }
-        if (intent === 'defend') return { text: pick(['どの発言が引っかかった？ そこを聞きたい。', '自分は村側だよ。どこが怪しかった？']) };
+        if (intent === 'defend') return { text: pick(['どの発言が引っかかった？ 理由を聞かせてほしい。', '自分は村側だよ。どこが怪しかった？']) };
         if (intent === 'why') {
             const last = previous ?? prior;
             if (!last) return { text: 'どの話のこと？ 気になる人がいるなら名前を教えて。' };
@@ -261,7 +261,7 @@ class Conversation {
             const lines: Line[] = [{ speaker: npc, text: this.render(draft) }];
             if (read.target?.isNpc && read.rebuttal && !this.reads.has(npc.id)) lines.push({ speaker: read.target, text: read.rebuttal });
             const reply = await message.reply({
-                content: lines.map(l => `**${display(l.speaker)}**　${l.text}`).join('\n'),
+                content: lines.map(l => `**${display(l.speaker)}**　${quoteLine(l.text)}`).join('\n'),
                 allowedMentions: { parse: [], repliedUser: false },
             });
             if (round.ended || active.get(game) !== round) return;

@@ -4,7 +4,7 @@ import { GameState, Player } from './types';
 import * as Roles from './roles';
 import Groq from 'groq-sdk';
 import { getAllGames } from './state';
-import { polish } from './commentary';
+import { polish, quoteLine } from './commentary';
 
 // Keep the older full-history prompts disabled. Only anonymous drafts use Gemini.
 const disabledApiKey = (): string | undefined => undefined;
@@ -54,40 +54,51 @@ export function mvpHighlight(game: GameState, id: string): string {
     const player = game.players.find(p => p.id === id);
     if (!player) return '';
     const actions = game.timeline.filter(t => t.type === 'action' && t.from === id);
-    const black = actions.find(t => t.detail === 'divine' && t.result === true);
-    if (black && Number.isInteger(black.day)) {
+    const blacks = actions.filter(t => t.detail === 'divine' && t.result === true && Number.isInteger(t.day));
+    const black = blacks[0];
+    if (black) {
         const when = `${black.day}日目`;
-        if (player.role !== '占い師') return `${when}に占い師を騙って黒を出す、思い切った一手だったね。`;
+        if (player.role !== '占い師') return `${when}に占い師を騙って、黒出し！ 思い切ったね。`;
+        const distinct = new Set(blacks.map(t => t.target).filter(Boolean)).size;
+        if (distinct > 1) return `${when}に最初の黒を引いて、合計${distinct}人に黒判定！ よくそこを占ったね。`;
         const revealed = game.evidence.some(e => e.visible && e.type === 'divine' && e.from === id &&
             e.target === black.target && e.day === black.day && e.result);
-        return revealed
-            ? `${when}に出した黒判定が、みんなで投票先を考える手がかりになったね。`
-            : `${when}の占いで黒を引いたね。占い先の選び方がよかった。`;
+        const sameVote = game.settings.voteTransparency === 'public' && black.target &&
+            game.voteLog.some(v => v.day === black.day && v.votes[id] === black.target);
+        if (sameVote) return `${when}に黒を引いて、その日の投票でも同じ相手を指名！ ブレなかったね。`;
+        if (revealed) return `${when}の黒出し、あれは大きかった！ 村に手がかりを残したね。`;
+        return `${when}に黒を引いた！ あの占い先、よく選んだね。`;
     }
-    const saves = new Set(actions.filter(t => t.detail === 'guard' && t.result === true && Number.isInteger(t.day)).map(t => t.day));
-    if (saves.size === 1) return `${[...saves][0]}日目に護衛で襲撃を防いで、一人守り切ったね。`;
-    if (saves.size > 1) return `護衛で${saves.size}回も襲撃を防いだのが大きかったね。`;
+    const saves = [...new Set(actions.filter(t => t.detail === 'guard' && t.result === true && Number.isInteger(t.day)).map(t => t.day!))];
+    if (saves.length === 1) return `${saves[0]}日目、襲撃先をぴたりと読んだ！ あの護衛は大きかったね。`;
+    if (saves.length > 1) return `${saves.length}回も護衛に成功！ ${saves.at(-1)}日目も襲撃先を読み切ったね。`;
     if (player.role === '純愛者') return '';
     const hits = new Set(game.settings.voteTransparency === 'public' ? game.voteLog
         .filter(v => game.players.some(p => p.id === v.votes[id] && Roles.isActualWolf(p.role ?? '')))
         .map(v => v.day) : []);
     if (hits.size && game.winnerTeam === 'villager' && Roles.ROLE_CATALOG[player.role ?? '']?.team === 'villager' && !game.settings.roles.includes('cursed')) {
-        return hits.size === 1 ? `${[...hits][0]}日目の投票で、ちゃんと人狼を見抜いていたね。`
-            : `${hits.size}日も人狼に投票できていたのはすごいね。`;
+        return hits.size === 1 ? `${[...hits][0]}日目のあの一票、見事に人狼を当ててたね！`
+            : `${hits.size}日も人狼に投票してたのか！ よくそこまで見抜いたね。`;
     }
     if (player.alive && Roles.isActualWolf(player.role ?? '') && game.winnerTeam === 'wolf') {
-        return '最後まで投票を切り抜けて、人狼側の勝利につなげたね。';
+        return '最後まで生き残って人狼側の勝利！ うまく逃げ切ったね。';
     }
-    if (player.alive && game.dayCount > 1) return `${game.dayCount}日目の決着まで生き残ったね。`;
+    if (player.alive && game.dayCount === 1 && game.winnerTeam === 'villager' && game.voteLog.length) {
+        return '初日の投票でもう決着！ 最後まで残って村の勝利を見届けたね。';
+    }
+    if (player.alive && game.dayCount > 1) {
+        const remaining = game.players.filter(p => p.alive).length;
+        return `${game.dayCount}日目、残ったのは${remaining}人。最後までよく生き残ったね！`;
+    }
     return '';
 }
 
 // 旧形式の理由も許可した事実だけ使う。名前や試合ログは送信しない。
 function recordedPlay(reason: string): string {
     const saves = reason.match(/護衛に(\d+)回成功/);
-    if (saves) return `護衛で${saves[1]}回の襲撃を防いだのが大きかったね。`;
-    if (reason.includes('占い師を騙って黒判定')) return '占い師を騙って黒を出す、思い切った一手だったね。';
-    if (reason.includes('占いで黒判定')) return '占いで黒を引いたのは、いいところを選んだね。';
+    if (saves) return `護衛で${saves[1]}回の襲撃を防いだ！ いい読みだったね。`;
+    if (reason.includes('占い師を騙って黒判定')) return '占い師を騙って、そこで黒を出すんだ！ 思い切ったね。';
+    if (reason.includes('占いで黒判定')) return 'そこで黒を引くのか！ 占い先の選び方がうまかったね。';
     if (reason.includes('指名した相手が勝利')) return '指名した相手が見事に勝利。あの人を選んで正解だったね。';
     return '';
 }
@@ -101,7 +112,7 @@ export async function generateMvpComment(
     const matches = game?.players.filter(p => p.name === mvpData.name && p.role === mvpData.role) ?? [];
     const recorded = recordedPlay(mvpData.reason);
     const highlight = game && matches.length === 1 ? mvpHighlight(game, matches[0].id) : '';
-    return polish('mvp', highlight || recorded);
+    return quoteLine(await polish('mvp', highlight || recorded));
 }
 
 // ============================================================
