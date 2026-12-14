@@ -1,5 +1,7 @@
 // Exercise the deployed handlers with Discord messages scoped to a single round.
 const assert = require("node:assert/strict");
+// Offline tests must never make provider calls, including in a developer shell.
+delete process.env.GEMINI_API_KEY;
 const { EventEmitter } = require("node:events");
 const { test, afterEach } = require("node:test");
 const { games, initGame, resetGame } = require("./dist/legacy/src/state.js");
@@ -237,14 +239,57 @@ test("discussion lines resolve the target for all NPC voices and unknown reasons
   }
 });
 
-test("local MVP text uses only the recorded reason, even when it is empty", async () => {
+test("MVP fallback uses the full timeline and never echoes the score label", async () => {
   const { generateMvpComment } = require("./dist/legacy/src/aiUtils.js");
-  for (const reason of ["護衛に2回成功", "占いで黒判定", ""]) {
-    const comment = await generateMvpComment({ name: "A", role: "騎士", reason }, []);
-    assert.equal(comment, reason);
-  }
+  const game = match("占い師", "人狼", "騎士", "村人");
+  const mvp = { name: "A", role: "占い師", reason: "占いで黒判定" };
+  assert.doesNotMatch(await generateMvpComment(mvp, []), /占いで黒判定/);
+  assert.equal(await generateMvpComment({ ...mvp, reason: "" }, []), "");
+  game.timeline.push({ day: 2, type: "action", detail: "divine", from: "a", target: "b", result: true });
+  game.dayCount = 4;
+  assert.match(await generateMvpComment(mvp, game.history), /2日目.*黒/);
+  assert.doesNotMatch(await generateMvpComment(mvp, game.history), /みんな/);
+  game.evidence.push({ day: 2, type: "divine", from: "a", target: "b", result: true, visible: true });
+  assert.match(await generateMvpComment(mvp, game.history), /手がかり/);
+  mvp.role = game.players[0].role = "狂人";
+  assert.match(await generateMvpComment(mvp, game.history), /騙って/);
+  for (const day of [1, 1, 3]) game.timeline.push({ day, type: "action", detail: "guard", from: "c", result: true });
+  assert.match(await generateMvpComment({ name: "C", role: "騎士", reason: "" }, game.history), /2回/);
 });
 
+test("Gemini uses only anonymized drafts and falls back on unsafe, conflicting or failed answers", async t => {
+  const sdk = require("@google/genai");
+  const { generateMvpComment } = require("./dist/legacy/src/aiUtils.js");
+  const { polish } = require("./dist/legacy/src/commentary.js");
+  const calls = [];
+  let text = "占いで黒を引けたのは大きかったね。";
+  const generateContent = async request => {
+    calls.push(request);
+    if (!text) throw Error("offline");
+    return { text };
+  };
+  t.mock.method(sdk, "GoogleGenAI", function () { return { models: { generateContent } }; });
+  process.env.GEMINI_API_KEY = "test-only";
+  t.after(() => { delete process.env.GEMINI_API_KEY; });
+  const mvp = { name: "hidden-name", role: "占い師", reason: "占いで黒判定" };
+  assert.equal(await generateMvpComment(mvp, ["secret-history"]), text);
+  assert.equal(calls.length, 1);
+  const draft = "【A】に黒が出てるけど、まだ決めてない。";
+  for (text of ["@everyone 【A】に黒が出たよ。", "【A】の白は信じてるよ。", "【B】に黒が出たよ。", ""]) {
+    assert.equal(await polish("npc", draft), draft);
+  }
+  const game = discussionTable();
+  game.players[1].name = "🤖NPC1";
+  game.players[2].name = "hidden-name";
+  game.evidence.push({ type: "divine", day: 2, visible: true, from: "b", target: "c", result: true });
+  await startDayPhase(game);
+  text = "【C】を占ったよ。結果は黒だった。";
+  assert.match((await ask(game, "NPC1、誰が怪しい？secret-question")).content, /hidden-nameを占ったよ/);
+  for (const call of calls) {
+    assert.doesNotMatch(JSON.stringify(call), /hidden-name|secret-history|secret-question|NPC1/);
+    assert.ok(call.config.httpOptions.timeout <= 3200);
+  }
+});
 
 const { discuss } = require("./dist/legacy/src/npcDiscussion.js");
 function discussionTable() {
@@ -278,7 +323,7 @@ test("chat questions produce an exchange without changing the morning post", asy
   for (const user of ["outsider", "e", "b"]) {
     assert.equal(await ask(game, "NPC1 誰が怪しい？", user), undefined);
   }
-  for (const line of ["NPC1が怪しい", "NPC10 誰が怪しい？", "NPC4 どう思う？", "NPC1は村人？"]) {
+  for (const line of ["NPC1が怪しい", "NPC10 誰が怪しい？", "NPC4 どう思う？", "NPC1は村人だと思う"]) {
     assert.equal(await ask(game, line), undefined);
   }
   const [reply, double] = await Promise.all([ask(game, "ＮＰＣ１、誰が怪しい？"), ask(game, "NPC1誰に入れる？")]);
@@ -288,7 +333,9 @@ test("chat questions produce an exchange without changing the morning post", asy
   assert.deepEqual(game.chatLog.slice(-2).map(m => m.id), ["b", "c"]);
   assert.deepEqual(game.timeline.filter(t => t.type === "chat").slice(-2).map(t => t.id), ["b", "c"]);
   assert.ok(await ask(game, "🤖npc2はどう思う？"));
-  assert.equal(await ask(game, "NPC3 誰に入れる？"), undefined);
+  assert.ok(await ask(game, "NPC3 誰に入れる？"));
+  assert.ok(await ask(game, "npc2 おはよう！"));
+  assert.match((await ask(game, "NPC1は村人？")).content, /村側|発言/);
 });
 
 test("private evidence, anonymous votes and actual roles never enter the answer", t => {
@@ -349,4 +396,22 @@ test("an announced suspicion breaks a close vote for one day only", t => {
   rememberRead(npc, game.dayCount, other);
   game.evidence.push({ type: "divine", from: npc.id, target: preferred, day: 3, visible: true, result: true });
   assert.equal(getNpcVoteTarget(npc, game).targetId, preferred);
+});
+
+test("questions keep context and separate other players, past votes and fresh claims", async () => {
+  const game = discussionTable();
+  game.players.slice(1).forEach((p, i) => { p.name = `🤖NPC${i + 1}`; });
+  game.players[4].isNpc = false;
+  game.voteLog.push({ day: 1, votes: { b: "d" } });
+  game.evidence.push({ type: "divine", from: "b", target: "c", day: 2, visible: true, result: true });
+  await startDayPhase(game);
+  assert.equal(await ask(game, "誰が怪しい？"), undefined);
+  assert.match((await ask(game, "NPC1、今日どこ吊りたい？")).content, /NPC2/);
+  assert.equal(await ask(game, "なんで？", "e"), undefined);
+  assert.match((await ask(game, "なんで？")).content, /占って黒/);
+  assert.match((await ask(game, "昨日誰に投票した？")).content, /匿名/);
+  game.settings.voteTransparency = "public";
+  assert.match((await ask(game, "NPC1、昨日は誰に入れたん？", "e")).content, /NPC3/);
+  assert.match((await ask(game, "NPC1はNPC2のことどう見てる？")).content, /NPC2.*黒/);
+  assert.ok(await ask(game, "NPC2はどう？"));
 });
