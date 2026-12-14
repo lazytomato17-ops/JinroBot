@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { test, afterEach } = require("node:test");
 const { games, initGame, resetGame } = require("./dist/legacy/src/state.js");
-const { startVotingPhase, startNightPhase } = require("./dist/legacy/src/phase.js");
+const { startVotingPhase, startNightPhase, startDayPhase } = require("./dist/legacy/src/phase.js");
 const { getNpcVoteTarget } = require("./dist/legacy/src/npcLogic.js");
 
 class Collector extends EventEmitter {
@@ -17,6 +17,11 @@ class Collector extends EventEmitter {
 function room(id) {
   return {
     id, posts: [],
+    createMessageCollector(options) {
+      const c = new Collector();
+      c.filter = options.filter;
+      return c;
+    },
     async send(payload) {
       const message = {
         payload,
@@ -238,4 +243,110 @@ test("local MVP text uses only the recorded reason, even when it is empty", asyn
     const comment = await generateMvpComment({ name: "A", role: "騎士", reason }, []);
     assert.equal(comment, reason);
   }
+});
+
+
+const { discuss } = require("./dist/legacy/src/npcDiscussion.js");
+function discussionTable() {
+  const game = match("村人", "村人", "人狼", "村人", "村人");
+  game.dayCount = 2;
+  for (const npc of game.players.slice(1)) npc.isNpc = true;
+  game.npcCount = 4;
+  return game;
+}
+
+async function ask(game, content, id = "a") {
+  let response;
+  const message = { channelId: game.channel.id, author: { id }, content,
+    async reply(payload) { response = payload; },
+  };
+  for (const c of game.collectors) {
+    if (!c.ended && c.filter?.(message)) c.emit("collect", message);
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  return response;
+}
+
+test("chat questions produce an exchange without changing the morning post", async () => {
+  const game = discussionTable();
+  game.players.slice(1).forEach((p, i) => { p.name = `🤖NPC${i + 1}`; });
+  game.evidence.push({ type: "divine", day: 2, visible: true, from: "b", target: "c", result: true });
+  game.players[4].alive = false;
+  await startDayPhase(game);
+  assert.equal(game.collectors.length, 2);
+  assert.equal(game.channel.posts[0].payload.components, undefined);
+  for (const user of ["outsider", "e", "b"]) {
+    assert.equal(await ask(game, "NPC1 誰が怪しい？", user), undefined);
+  }
+  for (const line of ["NPC1が怪しい", "NPC10 誰が怪しい？", "NPC4 どう思う？", "NPC1は村人？"]) {
+    assert.equal(await ask(game, line), undefined);
+  }
+  const [reply, double] = await Promise.all([ask(game, "ＮＰＣ１、誰が怪しい？"), ask(game, "NPC1誰に入れる？")]);
+  assert.equal(double, undefined);
+  assert.deepEqual(reply.allowedMentions, { parse: [], repliedUser: false });
+  assert.match(reply.content, /NPC1.*NPC2.*黒.*\n.*NPC2.*違う/);
+  assert.deepEqual(game.chatLog.slice(-2).map(m => m.id), ["b", "c"]);
+  assert.deepEqual(game.timeline.filter(t => t.type === "chat").slice(-2).map(t => t.id), ["b", "c"]);
+  assert.ok(await ask(game, "🤖npc2はどう思う？"));
+  assert.equal(await ask(game, "NPC3 誰に入れる？"), undefined);
+});
+
+test("private evidence, anonymous votes and actual roles never enter the answer", t => {
+  t.mock.method(Math, "random", () => 0);
+  const game = discussionTable();
+  const speaker = game.players[1];
+  const expected = discuss(game, speaker);
+  game.evidence.push({ type: "divine", day: 2, visible: false, from: "e", target: "b", result: true });
+  game.voteLog.push({ day: 1, votes: { d: "b" } });
+  speaker.role = "人狼";
+  assert.deepEqual(discuss(game, speaker), expected);
+  game.settings.voteTransparency = "public";
+  assert.match(discuss(game, speaker).text, /D.*昨日/);
+  game.evidence[0].visible = true;
+  assert.match(discuss(game, speaker).text, /E.*黒/);
+  game.evidence = ["d", "e"].map((from, i) => ({
+    day: 2, type: "divine", visible: true, from, target: "c", result: !i,
+  }));
+  const split = discuss(game, speaker);
+  assert.match(split.text, /C.*D.*黒.*E.*白/);
+  assert.equal(split.target, undefined);
+});
+
+test("no answers in divided discussions, outside the day or after reset", async () => {
+  const game = discussionTable();
+  game.players[1].name = "🤖NPC1";
+  const question = "NPC1 誰が怪しい？";
+  assert.equal(await ask(game, question), undefined);
+  await startDayPhase(game);
+  game.dividedGroups = { roomA: ["a"], roomB: ["b", "c", "d", "e"] };
+  assert.equal(await ask(game, question), undefined);
+  game.dividedGroups = null;
+  assert.ok(await ask(game, question));
+  const { safeSend } = require("./dist/legacy/src/messages.js");
+  const { MSG } = require("./dist/legacy/src/gameConfig.js");
+  await safeSend(game.channel, { content: MSG.day.discussionEnd });
+  assert.equal(game.collectors.length, 1);
+  game.collectors[0].stop();
+  assert.equal(await ask(game, question), undefined);
+  game.dayCount++;
+  await startDayPhase(game);
+  assert.ok(await ask(game, question));
+  resetGame(game.channel.id, true);
+  assert.equal(await ask(game, question), undefined);
+});
+
+test("an announced suspicion breaks a close vote for one day only", t => {
+  const game = discussionTable();
+  const npc = game.players[1];
+  t.mock.method(Math, "random", () => 0.99);
+  const preferred = getNpcVoteTarget(npc, game).targetId;
+  const { rememberRead } = require("./dist/legacy/src/npcLogic.js");
+  const other = preferred === "e" ? "d" : "e";
+  rememberRead(npc, game.dayCount, other);
+  assert.equal(getNpcVoteTarget(npc, game).targetId, other);
+  game.dayCount++;
+  assert.equal(getNpcVoteTarget(npc, game).targetId, preferred);
+  rememberRead(npc, game.dayCount, other);
+  game.evidence.push({ type: "divine", from: npc.id, target: preferred, day: 3, visible: true, result: true });
+  assert.equal(getNpcVoteTarget(npc, game).targetId, preferred);
 });
