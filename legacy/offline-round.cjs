@@ -1,7 +1,7 @@
 // Exercise the deployed handlers with Discord messages scoped to a single round.
 const assert = require("node:assert/strict");
 // Offline tests must never make provider calls, including in a developer shell.
-delete process.env.GEMINI_API_KEY;
+delete process.env.JINRO_LOCAL_LLM;
 const { EventEmitter } = require("node:events");
 const { test, afterEach } = require("node:test");
 const { games, initGame, resetGame } = require("./dist/legacy/src/state.js");
@@ -278,21 +278,21 @@ test("MVP fallback uses the full timeline and never echoes the score label", asy
   assert.match(await generateMvpComment({ name: "C", role: "騎士", reason: "" }, game.history), /2回/);
 });
 
-test("Gemini uses only anonymized drafts and falls back on unsafe, conflicting or failed answers", async t => {
-  const sdk = require("@google/genai");
+test("local model sees public anonymous drafts only and bad responses keep the original", async t => {
   const { generateMvpComment } = require("./dist/legacy/src/aiUtils.js");
   const { polish } = require("./dist/legacy/src/commentary.js");
   const calls = [];
   let text = "占いで黒を引けたのは大きかったね。";
-  const generateContent = async request => {
-    calls.push(request);
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, options });
     if (!text) throw Error("offline");
-    return { text };
-  };
-  t.mock.method(sdk, "GoogleGenAI", function () { return { models: { generateContent } }; });
-  process.env.GEMINI_API_KEY = "test-only";
-  t.after(() => { delete process.env.GEMINI_API_KEY; });
+    return Response.json({ done: true, message: { content: text } });
+  });
   const mvp = { name: "hidden-name", role: "占い師", reason: "占いで黒判定" };
+  assert.match(await generateMvpComment(mvp, ["secret-history"]), /^「.*黒.*」$/);
+  assert.equal(calls.length, 0);
+  process.env.JINRO_LOCAL_LLM = "1";
+  t.after(() => { delete process.env.JINRO_LOCAL_LLM; });
   const quoted = `「${text}」`;
   assert.equal(await generateMvpComment(mvp, ["secret-history"]), quoted);
   text = quoted;
@@ -309,10 +309,41 @@ test("Gemini uses only anonymized drafts and falls back on unsafe, conflicting o
   await startDayPhase(game);
   text = "【C】を占ったよ。結果は黒だった。";
   assert.match((await ask(game, "NPC1、誰が怪しい？secret-question")).content, /hidden-nameを占ったよ/);
-  for (const call of calls) {
-    assert.doesNotMatch(JSON.stringify(call), /hidden-name|secret-history|secret-question|NPC1/);
-    assert.ok(call.config.httpOptions.timeout <= 3200);
+  for (const { url, options } of calls) {
+    assert.equal(url, "http://127.0.0.1:11434/api/chat");
+    assert.equal(options.redirect, "error");
+    assert.ok(options.signal instanceof AbortSignal);
+    assert.equal(JSON.parse(options.body).model, "qwen3:1.7b");
+    assert.doesNotMatch(options.body, /hidden-name|secret-history|secret-question|NPC1/);
   }
+});
+
+test("intent classifier recognizes unseen Japanese questions and abstains on unrelated chat", () => {
+  const { classifyQuestion } = require("./dist/legacy/src/intentModel.js");
+  for (const [q, label] of [
+    ["一番村っぽい人いる？", "trust"], ["もう目星はついた？", "suspect"],
+    ["最初に吊るならどこかな？", "vote"], ["前回はどこ入れた？", "previous"],
+    ["それの決め手は？", "why"], ["何か言い分ある？", "defend"],
+    ["占いどうなった？", "seer"], ["おーい聞こえてる？", "greet"],
+    ["今日の晩ご飯は？", undefined], ["りょ", undefined], ["ごはん食べてくる", undefined],
+  ]) assert.equal(classifyQuestion(q), label, q);
+});
+
+test("follow-up questions stay on the same NPC and distinguish past votes from plans", async () => {
+  const game = discussionTable();
+  game.players.slice(1).forEach((p, i) => { p.name = `🤖NPC${i + 1}`; });
+  game.evidence.push({ type: "divine", day: 2, visible: true, from: "b", target: "c", result: true });
+  game.evidence.push({ type: "divine", day: 2, visible: true, from: "d", target: "e", result: false });
+  game.voteLog.push({ day: 1, votes: { b: "e" } });
+  game.settings.voteTransparency = "public";
+  await startDayPhase(game);
+  assert.equal(await ask(game, "NPC1 今日の晩ご飯は？"), undefined);
+  assert.match((await ask(game, "NPC1 もう目星はついた？")).content, /NPC1.*NPC2.*黒/);
+  assert.match((await ask(game, "それの決め手は？")).content, /NPC1.*占って黒/);
+  assert.match((await ask(game, "NPC1 前回はどこ入れた？")).content, /昨日.*NPC4/);
+  assert.match((await ask(game, "NPC1 誰に入れる？")).content, /NPC2に入れるつもり/);
+  assert.match((await ask(game, "NPC1 一番村っぽい人いる？")).content, /NPC4.*白/);
+  assert.match((await ask(game, "NPC1 何か言い分ある？")).content, /発言|村側/);
 });
 
 const { discuss } = require("./dist/legacy/src/npcDiscussion.js");

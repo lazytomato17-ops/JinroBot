@@ -1,4 +1,5 @@
 import { escapeMarkdown, type MessageCollector, type Message, type TextChannel } from 'discord.js';
+import { classifyQuestion, type Intent } from './intentModel';
 import { games } from './state';
 import { discussionVoice, fill, MSG } from './gameConfig';
 import { polish, quoteLine } from './commentary';
@@ -115,13 +116,16 @@ export function observeDayPost(channel: TextChannel, content: string) {
     });
 }
 
-type Intent = 'greet' | 'previous' | 'why' | 'defend' | 'opinion' | 'vote' | 'suspect' | 'seer' | 'trust';
-
 function intentOf(q: string, addressed: boolean, hasSubject: boolean): Intent | undefined {
     if (addressed && /^(?:おはよ[うー]?|おっす|やっほー?|こんにちは|よろしく|いる|話せる)[?!。]*$/.test(q)) return 'greet';
-    if (/昨日|きのう|前日|前の投票|前回の票/.test(q) && /投票|票|入れ|いれ|吊/.test(q)) return 'previous';
+    if (/昨日|きのう|前日|前の日|前の投票|前回/.test(q) && /投票|票|入れ|いれ|吊|いった/.test(q)) return 'previous';
     if (hasSubject && /どう|怪し|あやし|思う|おもう|印象|見て|黒|白|狼|信用/.test(q)) return 'opinion';
     if (/なんで|何で|なぜ|何故|どうして|理由|根拠|どういうこと|詳しく|くわしく/.test(q)) return 'why';
+    // 明示的な呼びかけ・返信のときだけ、言い換えも拾う。曖昧なら従来の判定を続ける。
+    if (addressed && !hasSubject && !/^(?:が|は)?(?:怪しい|あやしい|黒|人狼|狼|村人)(?:だと思う)?[。!]*$/.test(q)) {
+        const inferred = classifyQuestion(q);
+        if (inferred && inferred !== 'previous') return inferred;
+    }
     if (addressed && /占い(?:師|結果)|占った|うらない/.test(q)) return 'seer';
     if (/誰|だれ|どこ|吊り先|投票先/.test(q)) {
         if (/信じ|信用|白い|白っぽ|村目/.test(q)) return 'trust';
