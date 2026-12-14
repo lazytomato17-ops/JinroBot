@@ -6,6 +6,13 @@ import { observeDayPost } from './npcDiscussion';
 import { GameState, Player, Settings } from './types';
 import { COLORS, UI, MSG, fill, discussionVoice, GAYA_DICTIONARY } from './gameConfig';
 
+// 占いのDMと公開発言は、進行処理が参照する共通のメッセージ定義に登録する。
+MSG.night.results.seerResult = '🔮 「**{target}**を占いました。結果は**{result}**です」';
+MSG.night.results.fakeResult = '🎭 「**{target}**に**{result}**を出します」';
+MSG.night.forced.seer = '⏳ 時間切れのため、ランダムに占いました。\n「**{target}**の結果は**{result}**です」';
+MSG.roleActions.seerCo = '🔮 **{seer}（占い師CO）**\n「昨夜は**{target}**を占いました。結果は**{result}**です」';
+MSG.roleActions.seerCoWithHistory = '🔮 **{seer}（占い師CO）**\n「{pastResults}昨夜は**{today}**を占いました。結果は**{result}**です」';
+
 function buildProgressBar(humanCount: number, npcCount: number): string {
     const max = MAX_PLAYERS;
     const filled  = '■';
@@ -23,15 +30,15 @@ function buildProgressBar(humanCount: number, npcCount: number): string {
 }
 
 export function getPlayGuide(settings?: Settings) {
-    const overview = '村人側は投票で人狼を全員追い出せば勝ち。人狼側は正体を隠し、人間を人狼と同じ人数まで減らせば勝ちです。特殊な役職には別の勝利条件もあります。';
+    const overview = '「占い師です」が2人。どっちを信じる？\n村人側は投票で人狼を全員追い出せば勝ち。人狼側は正体を隠して、人間を人狼と同じ人数まで減らせば勝ちです。特殊な役職には別の勝利条件もあります。';
     const embed = new EmbedBuilder()
         .setColor(COLORS.LOBBY)
         .setTitle('人狼の遊び方')
         .setDescription(overview)
         .addFields(
-            { name: '参加する', value: '募集の「参加する / 退出」を押すと参加、もう一度押すと退出です。役職はBotからのDMで届きます。' },
+            { name: '参加する', value: '「参加する / 退出」を押して参加しよう！ もう一度押すと退出できます。役職は開始時にDMで届きます。' },
             { name: '自分で募集する', value: 'サーバーで `/jinro` を使うと、自分も参加した状態で募集できます。1人で試すなら「NPCで補充」→「ゲーム開始」。日時を決めて集まるなら `/recruit` が使えます。' },
-            { name: '試合の流れ', value: '🌙 **夜**　DMで役職を確認し、指示があれば相手を選びます。\n☀️ **昼**　みんなで話し合います。チャットで「NPC1 誰が怪しい？」のように聞くと、NPCが答えます。\n🗳️ **投票**　人狼だと思う人に投票します。勝敗が決まるまで繰り返します。' },
+            { name: '試合の流れ', value: '🌙 **夜**　DMで役職を確認し、指示があれば相手を選びます。\n☀️ **昼**　「NPC1、誰が怪しい？」と聞いてみよう。答えが気になったら「なんで？」と聞き返せます。\n🗳️ **投票**　発言を信じる？ それとも投票先に違和感があった？ 人狼だと思う人に一票を。' },
         );
     if (settings) {
         const roles = [...new Set(requiredRoles(settings, MAX_PLAYERS))];

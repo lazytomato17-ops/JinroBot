@@ -49,10 +49,10 @@ export function translateRoles(roles: string[]): string {
 // 💡 改善ポイント：winCondition（勝利条件）と shortName（略称）をカタログに一元化しました
 export const ROLE_CATALOG: Record<string, { icon: string; team: 'villager' | 'wolf' | 'third'; isWolfCount?: boolean; description: string; winCondition: string; shortName?: string }> = {
     // 🧑‍🌾 村人陣営 (デフォルトの勝利条件：人狼を全員処刑する)
-    '村人': { icon: '🧑‍🌾', team: 'villager', description: '議論と投票で人狼を探します。', winCondition: '人狼を全員処刑する' },
-    '占い師': { icon: '🔮', team: 'villager', description: '毎晩1人を占い、その人が「人狼」か「人間」かを知ることができます。', winCondition: '人狼を全員処刑する' },
-    '霊能者': { icon: '👻', team: 'villager', description: '処刑された人が「人狼」だったか「人間」だったかを知ることができます。', winCondition: '人狼を全員処刑する' },
-    '騎士': { icon: '🛡️', team: 'villager', description: '毎晩、自分以外の1人を人狼の襲撃から守ることができます。', winCondition: '人狼を全員処刑する' },
+    '村人': { icon: '🧑‍🌾', team: 'villager', description: '「さっきと言ってること、違わない？」気づいたら聞いてみよう。最後はあなたの一票で人狼を追い出そう！', winCondition: '人狼を全員処刑する' },
+    '占い師': { icon: '🔮', team: 'villager', description: '毎晩1人を占うと、結果は「人狼」か「人間」。今夜は誰の正体を確かめる？', winCondition: '人狼を全員処刑する' },
+    '霊能者': { icon: '👻', team: 'villager', description: '投票で脱落した人が「人狼」か「人間」か分かります。昨日の占い結果と食い違ったら、占い師を名乗った人に聞いてみよう！', winCondition: '人狼を全員処刑する' },
+    '騎士': { icon: '🛡️', team: 'villager', description: '今夜、人狼が狙うのは誰だろう？ 自分以外の1人を選び、襲撃から守ろう！', winCondition: '人狼を全員処刑する' },
     '共有者': { icon: '🔗', team: 'villager', description: 'もう1人の共有者が誰か、初日の夜に分かります。', winCondition: '人狼を全員処刑する' },
     '検死官': { icon: '🔍', team: 'villager', description: '毎朝、昨晩襲撃されて死んだ人の「本当の役職」を知ることができます。', winCondition: '人狼を全員処刑する' },
     '逃亡者': { icon: '💨', team: 'villager', description: '毎晩誰かの家へ逃げ込みます。逃げ込んだ先が人狼だったり襲撃されると死にます。', winCondition: '人狼を全員処刑する' },
@@ -68,16 +68,16 @@ export const ROLE_CATALOG: Record<string, { icon: string; team: 'villager' | 'wo
     '呪われた村人': { icon: '🧟', team: 'villager', description: '人狼に襲撃されると死なず、その翌日から「人狼」に変化してしまいます。', winCondition: '村人陣営の勝利（変化後は人狼陣営の勝利）' },
 
     // 🐺 人狼陣営 (デフォルトの勝利条件：村人を減らし、人狼と同数以下にする)
-    '人狼': { icon: '🐺', team: 'wolf', isWolfCount: true, description: '毎晩、人間を1人選んで襲撃します。市民を騙して生き残りましょう。', winCondition: '村人を減らし、人狼と同数以下にする' },
+    '人狼': { icon: '🐺', team: 'wolf', isWolfCount: true, description: '夜は襲撃する相手を1人選びます。昼は村人に紛れて議論へ。疑われたら、どう切り返す？', winCondition: '村人を減らし、人狼と同数以下にする' },
     '饒舌な人狼': { icon: '🐺', team: 'wolf', isWolfCount: true, description: '昼の議論中に「指定されたお題ワード」を発言しないと突然死してしまいます。', winCondition: '村人を減らし、人狼と同数以下にする', shortName: '饒舌狼' },
-    '狂人': { icon: '🎭', team: 'wolf', description: '人狼の味方です。占い師を騙り、偽の結果を公表できます。', winCondition: '人狼陣営を勝利させる（自身が死んでも可）' },
-    '狂信者': { icon: '🩸', team: 'wolf', description: '人間ですが、誰が人狼かを知っています。人狼を勝利させるために嘘をつきましょう。', winCondition: '人狼陣営を勝利させる（自身が死んでも可）' },
+    '狂人': { icon: '🎭', team: 'wolf', description: '人狼の味方です。占い師を名乗って、偽の結果を出せます。誰に白を出せば人狼を助けられる？', winCondition: '人狼陣営を勝利させる（自身が死んでも可）' },
+    '狂信者': { icon: '🩸', team: 'wolf', description: '誰が人狼かを知っている、人狼の味方です。かばいすぎると仲間まで疑われるかも！', winCondition: '人狼陣営を勝利させる（自身が死んでも可）' },
     '妖術師': { icon: '👁️', team: 'wolf', description: '毎晩1人を占い、その人の「本当の役職」を知ることができます。', winCondition: '人狼陣営を勝利させる（自身が死んでも可）' },
     '分断者': { icon: '🌀', team: 'wolf', description: 'ゲーム中に一度だけ、夜にメンバーを選んで翌朝の議論を2つの部屋に分断できます。', winCondition: '村人を減らし、人狼と同数以下にする' },
     '白狼': { icon: '🤍', team: 'wolf', isWolfCount: true, description: '人狼ですが、占い師に占われると「人間」と判定されます。', winCondition: '村人を減らし、人狼と同数以下にする' },
 
     // 🌟 第三陣営
-    '妖狐': { icon: '🦊', team: 'third', description: '人狼に襲撃されても生き残りますが、占われると脱落します。最後まで生き残れば単独勝利です。', winCondition: '処刑されず、ゲーム終了まで生き残る' },
+    '妖狐': { icon: '🦊', team: 'third', description: '人狼に襲われても平気。でも占われたら即脱落！ 占いと投票を切り抜けて、最後まで残れば単独勝利です。', winCondition: '処刑されず、ゲーム終了まで生き残る' },
     'テルテル': { icon: '☔', team: 'third', description: '昼の投票で処刑されることが勝利条件です。怪しまれるように行動しましょう。', winCondition: '村人たちに疑われ、自身が処刑される' },
     'キューピッド': { icon: '🏹', team: 'third', description: '初日の夜に2人を「恋人」にします。恋人陣営として最後まで生き残れば勝利！', winCondition: '恋人2人が最後まで生き残る' },
     '純愛者': { icon: '❤️‍🔥', team: 'third', description: '初日に1人を指名します。その人が勝つと、あなたも勝利です。', winCondition: '指定した相手をゲーム終了まで生き残らせる' },
