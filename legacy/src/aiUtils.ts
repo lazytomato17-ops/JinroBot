@@ -3,8 +3,10 @@ import { GoogleGenAI } from '@google/genai';
 import { GameState, Player } from './types';
 import * as Roles from './roles';
 import Groq from 'groq-sdk';
+import { getAllGames } from './state';
+import { polish } from './commentary';
 
-// Use only the local NPC and commentary fallback in this deployment.
+// Keep the older full-history prompts disabled. Only anonymous drafts use Gemini.
 const disabledApiKey = (): string | undefined => undefined;
 const groqApiKey = disabledApiKey();
 const groq = groqApiKey ? new Groq({ apiKey: groqApiKey }) : null;
@@ -48,22 +50,58 @@ export function generateGameSummary(players: Player[], winnerTeam: string, tone:
 // ============================================================
 // AI機能: MVP寸評生成
 // ============================================================
-export async function generateMvpComment(mvpData: { name: string, role: string, reason: string }, gameHistory: string[], tone: string = 'normal'): Promise<string> {
-    const reason = mvpData.reason.trim();
-    if (!ai || !reason) return reason;
-
-    try {
-        const style = tone === 'logical' ? '記録を簡潔にまとめる' : '参加者同士で試合を振り返る';
-        const prompt = `人狼の試合後に、${style}口調でMVPの活躍を一文で伝えてください。
-大げさな実況や決めゼリフを避け、記録にある内容だけを使ってください。
-MVPは${mvpData.name}（${mvpData.role}）。選出理由は${reason}。
-試合記録\n${gameHistory.join('\n')}`;
-
-        return await fetchGeminiWithRetry(prompt) || reason;
-    } catch (e: any) {
-        console.error("[SafeCatch] Gemini API Error (MVP):", e.message || e);
-        return reason;
+export function mvpHighlight(game: GameState, id: string): string {
+    const player = game.players.find(p => p.id === id);
+    if (!player) return '';
+    const actions = game.timeline.filter(t => t.type === 'action' && t.from === id);
+    const black = actions.find(t => t.detail === 'divine' && t.result === true);
+    if (black && Number.isInteger(black.day)) {
+        const when = `${black.day}日目`;
+        if (player.role !== '占い師') return `${when}に占い師を騙って黒を出す、思い切った一手だったね。`;
+        const revealed = game.evidence.some(e => e.visible && e.type === 'divine' && e.from === id &&
+            e.target === black.target && e.day === black.day && e.result);
+        return revealed
+            ? `${when}に出した黒判定が、みんなで投票先を考える手がかりになったね。`
+            : `${when}の占いで黒を引いたね。占い先の選び方がよかった。`;
     }
+    const saves = new Set(actions.filter(t => t.detail === 'guard' && t.result === true && Number.isInteger(t.day)).map(t => t.day));
+    if (saves.size === 1) return `${[...saves][0]}日目に護衛で襲撃を防いで、一人守り切ったね。`;
+    if (saves.size > 1) return `護衛で${saves.size}回も襲撃を防いだのが大きかったね。`;
+    if (player.role === '純愛者') return '';
+    const hits = new Set(game.settings.voteTransparency === 'public' ? game.voteLog
+        .filter(v => game.players.some(p => p.id === v.votes[id] && Roles.isActualWolf(p.role ?? '')))
+        .map(v => v.day) : []);
+    if (hits.size && game.winnerTeam === 'villager' && Roles.ROLE_CATALOG[player.role ?? '']?.team === 'villager' && !game.settings.roles.includes('cursed')) {
+        return hits.size === 1 ? `${[...hits][0]}日目の投票で、ちゃんと人狼を見抜いていたね。`
+            : `${hits.size}日も人狼に投票できていたのはすごいね。`;
+    }
+    if (player.alive && Roles.isActualWolf(player.role ?? '') && game.winnerTeam === 'wolf') {
+        return '最後まで投票を切り抜けて、人狼側の勝利につなげたね。';
+    }
+    if (player.alive && game.dayCount > 1) return `${game.dayCount}日目の決着まで生き残ったね。`;
+    return '';
+}
+
+// 旧形式の理由も許可した事実だけ使う。名前や試合ログは送信しない。
+function recordedPlay(reason: string): string {
+    const saves = reason.match(/護衛に(\d+)回成功/);
+    if (saves) return `護衛で${saves[1]}回の襲撃を防いだのが大きかったね。`;
+    if (reason.includes('占い師を騙って黒判定')) return '占い師を騙って黒を出す、思い切った一手だったね。';
+    if (reason.includes('占いで黒判定')) return '占いで黒を引いたのは、いいところを選んだね。';
+    if (reason.includes('指名した相手が勝利')) return '指名した相手が見事に勝利。あの人を選んで正解だったね。';
+    return '';
+}
+
+export async function generateMvpComment(
+    mvpData: { name: string; role: string; reason: string },
+    history: string[],
+): Promise<string> {
+    // 既存の呼び出し元から渡された配列の参照で、同時進行中の別の試合と区別する。
+    const game = [...getAllGames().values()].find(g => g.history === history);
+    const matches = game?.players.filter(p => p.name === mvpData.name && p.role === mvpData.role) ?? [];
+    const recorded = recordedPlay(mvpData.reason);
+    const highlight = game && matches.length === 1 ? mvpHighlight(game, matches[0].id) : '';
+    return polish('mvp', highlight || recorded);
 }
 
 // ============================================================
