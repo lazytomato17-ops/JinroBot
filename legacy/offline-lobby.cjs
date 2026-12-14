@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { ChannelType, GuildScheduledEventStatus, MessageFlags } = require("discord.js");
+const { ChannelType, GuildScheduledEventStatus } = require("discord.js");
 const { games, initGame, resetGame, findGameByUserId } = require("./dist/legacy/src/state.js");
 const { minimumPlayers, ROLE_MAP } = require("./dist/legacy/src/roles.js");
 const { getLobbyPayload, getPlayGuide } = require("./dist/legacy/src/messages.js");
@@ -87,7 +87,12 @@ module.exports = async function checkLobbies(client) {
     const msg = lobby.lobbyMessage;
     const button = (id, payload = msg.payload) =>
       payload.components.flatMap(row => row.toJSON().components).find(c => c.custom_id === id);
-    assert.match(msg.payload.embeds[0].toJSON().description, /あと3人/);
+    assert.match(msg.payload.embeds[0].toJSON().description, /待機中: 1 \/ 15 名.*\n.■□/);
+    assert.deepEqual(msg.payload.components.map(row => row.toJSON().components.map(c => c.custom_id)), [
+      ["join_leave", "npc_add", "npc_remove", "open_settings"],
+      ["game_start", "lobby_cancel", "npc_fill"],
+      ["lobby_preset"],
+    ]);
     assert.equal(button("game_start").disabled, true);
     assert.match(button("npc_fill").label, /\+3/);
 
@@ -95,10 +100,9 @@ module.exports = async function checkLobbies(client) {
     assert.equal(rules.ephemeral, true);
     assert.match(rules.embeds[0].toJSON().description, /占い師/);
     assert.doesNotMatch(rules.embeds[0].toJSON().description, /霊能者|Host|Guest/);
-    const share = await interact(guest, "lobby_share", msg);
-    assert.equal(share.flags, MessageFlags.Ephemeral);
-    assert.ok(share.content.includes(msg.url));
-    assert.deepEqual(share.allowedMentions.parse, []);
+    assert.equal(button("lobby_share"), undefined);
+    const retired = await interact(guest, "lobby_share", msg);
+    assert.match(retired.content, /終了/);
     assert.equal(posts.length, 1);
     assert.equal(lobby.players.length, 1);
 
@@ -109,7 +113,7 @@ module.exports = async function checkLobbies(client) {
     assert.equal(lobby.state, "recruiting");
     assert.equal(lobby.npcCount, 3);
     assert.equal(button("game_start").disabled, false);
-    assert.equal(button("npc_fill").disabled, true);
+    assert.equal(button("npc_fill"), undefined);
     await interact(guest, "join_leave", msg);
     assert.equal(lobby.npcCount, 2);
     assert.equal(lobby.players.length, 2);
@@ -138,8 +142,8 @@ module.exports = async function checkLobbies(client) {
       const payload = await getLobbyPayload(test, host.id);
       assert.equal(button("game_start", payload).disabled, minimum === null || minimum > 5);
       if (minimum === null) {
-        assert.equal(button("npc_fill", payload).disabled, true);
-        assert.match(payload.embeds[0].toJSON().description, /役職を減らし/);
+        assert.equal(button("npc_fill", payload), undefined);
+        assert.match(payload.embeds[0].toJSON().footer.text, /役職を減らし/);
       } else {
         assert.equal(phases.decideRoles(test, minimum).length, minimum);
       }
@@ -218,7 +222,7 @@ module.exports = async function checkLobbies(client) {
     await interact(host, "game_start", game.lobbyMessage);
     assert.equal(games.has(channel.id), false);
     assert.equal(nights, 1);
-    console.log("PASS: help, sharing, NPC fill, role limits, recruitment, duplicate starts, DM retry, rematch and reset.");
+    console.log("PASS: help, NPC fill, role limits, recruitment, duplicate starts, DM retry, rematch and reset.");
   } finally {
     phases.startNightPhase = originalNight;
     db.getCurrentStreak = originalStreak;

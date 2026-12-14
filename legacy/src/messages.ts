@@ -1,10 +1,26 @@
 // src/messages.ts
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder } from 'discord.js';
-// 不要になった getWinCondition を削除しました
 import { MAX_PLAYERS, minimumPlayers, requiredRoles, ROLE_CATALOG, ROLE_SELECT_OPTIONS, getRoleDescription, getShortRoleName } from './roles';
 import * as DB from './db';
+import { observeDayPost } from './npcDiscussion';
 import { GameState, Player, Settings } from './types';
 import { COLORS, UI, MSG, fill, discussionVoice, GAYA_DICTIONARY } from './gameConfig';
+
+function buildProgressBar(humanCount: number, npcCount: number): string {
+    const max = MAX_PLAYERS;
+    const filled  = '■';
+    const npc     = '▨';
+    const empty   = '□';
+    const total   = humanCount + npcCount;
+
+    let bar = '';
+    for (let i = 0; i < max; i++) {
+        if (i < humanCount)             bar += filled;
+        else if (i < humanCount + npcCount) bar += npc;
+        else                            bar += empty;
+    }
+    return `**待機中: ${total} / ${max} 名**\n\`${bar}\``;
+}
 
 export function getPlayGuide(settings?: Settings) {
     const overview = '村人側は投票で人狼を全員追い出せば勝ち。人狼側は正体を隠し、人間を人狼と同じ人数まで減らせば勝ちです。特殊な役職には別の勝利条件もあります。';
@@ -15,7 +31,7 @@ export function getPlayGuide(settings?: Settings) {
         .addFields(
             { name: '参加する', value: '募集の「参加する / 退出」を押すと参加、もう一度押すと退出です。役職はBotからのDMで届きます。' },
             { name: '自分で募集する', value: 'サーバーで `/jinro` を使うと、自分も参加した状態で募集できます。1人で試すなら「NPCで補充」→「ゲーム開始」。日時を決めて集まるなら `/recruit` が使えます。' },
-            { name: '試合の流れ', value: '🌙 **夜**　DMで役職を確認し、指示があれば相手を選びます。\n☀️ **昼**　みんなで話し合います。迷ったら「今のところ誰が怪しいと思う？」と聞いてみましょう。\n🗳️ **投票**　人狼だと思う人に投票します。勝敗が決まるまで繰り返します。' },
+            { name: '試合の流れ', value: '🌙 **夜**　DMで役職を確認し、指示があれば相手を選びます。\n☀️ **昼**　みんなで話し合います。チャットで「NPC1 誰が怪しい？」のように聞くと、NPCが答えます。\n🗳️ **投票**　人狼だと思う人に投票します。勝敗が決まるまで繰り返します。' },
         );
     if (settings) {
         const roles = [...new Set(requiredRoles(settings, MAX_PLAYERS))];
@@ -36,7 +52,7 @@ export function getLobbyStatus(game: GameState) {
     else if (minimum === null) reason = `${MAX_PLAYERS}人でも役職が入りきりません。「詳細設定」で役職を減らしてください。`;
     else if (!humans) reason = '「参加する / 退出」から1人以上参加してください。';
     else if (missing) reason = `あと${missing}人で開始できます。参加を待つか、ホストが「NPCで補充」を押してください。`;
-    return { total, missing, reason };
+    return { total, missing, minimum, reason };
 }
 
 // ============================================================
@@ -71,10 +87,10 @@ export async function getLobbyPayload(game: GameState, userId: string, member?: 
     const userPresets = await DB.getPresets(userId).catch(() => []);
     const humanPlayers = game.players.filter((p: Player) => !p.isNpc);
     const npcCount     = game.npcCount;
-    const { total, missing, reason } = getLobbyStatus(game);
+    const { total, missing, minimum, reason } = getLobbyStatus(game);
 
     let playerDisplay: string;
-    if (humanPlayers.length === 0) {
+    if (humanPlayers.length === 0 && npcCount === 0) {
         playerDisplay = '*プレイヤーの参加を待っています...*';
     } else {
         const humanLines = humanPlayers.map((p: Player) => {
@@ -83,13 +99,17 @@ export async function getLobbyPayload(game: GameState, userId: string, member?: 
             return `${rankIcon} **${p.name}**`;
         });
 
-        playerDisplay = humanLines.join('\n');
+        const all = [...humanLines];
+        if (npcCount > 0) all.push(`🤖 *NPC (${npcCount}名)*`);
+
+        playerDisplay = all.join('\n');
     }
 
-    const status = reason || '準備OK！ ホストが「ゲーム開始」を押すと、役職がDMに届きます。';
+    const progressBar = buildProgressBar(humanPlayers.length, npcCount);
 
     const warnings: string[] = [];
-    if (game.scheduledSize) warnings.push('参加・退出に合わせてNPCの人数が変わります。');
+    if (minimum !== null && !humanPlayers.length) warnings.push(reason);
+    if (game.scheduledSize) warnings.push('参加者が増えると、予定人数に合わせてNPCが減ります。');
     if (game.settings.matchType === 'ranked') {
         const bannedForRanked = ['teruteru', 'cupid', 'cat', 'thief', 'sorcerer', 'baker', 'psycho', 'ninja', 'fox'];
         if (humanPlayers.length < 2)
@@ -101,34 +121,35 @@ export async function getLobbyPayload(game: GameState, userId: string, member?: 
     const hostPlayer = game.players.find(p => p.id === game.hostId);
     const hostName = hostPlayer ? hostPlayer.name : '不明';
 
+    const startInfo = minimum === null ? reason : `最低 ${missing ? minimum : minimumPlayers(game.settings)} 名で開始可能`;
     const embed = new EmbedBuilder()
         .setTitle('🐺 人狼ゲーム')
         .setColor(COLORS.LOBBY)
-        .setDescription(`**参加者 ${total}人**（プレイヤー ${humanPlayers.length}人・NPC ${npcCount}人）\n${status}\n\n${playerDisplay}`)
+        .setDescription(`${progressBar}\n\n${playerDisplay}`)
         .addFields({
             name: '⚙️ ルール',
             value: buildSettingsSummary(game.settings) + (warnings.length ? `\n\n${warnings.join('\n')}` : ''),
             inline: false,
         })
-        .setFooter({ text: `ホスト: ${hostName} ｜ 最大${MAX_PLAYERS}人` });
+        .setFooter({ text: `ホスト: ${hostName} ｜ ${startInfo}` });
 
     const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder().setCustomId('join_leave').setLabel('参加する / 退出').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId('lobby_help').setLabel('遊び方').setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId('lobby_share').setLabel('友達を誘う').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('npc_add').setLabel('🤖 NPC追加').setStyle(ButtonStyle.Secondary).setDisabled(total >= MAX_PLAYERS),
+        new ButtonBuilder().setCustomId('npc_remove').setLabel('🤖 NPC削除').setStyle(ButtonStyle.Secondary).setDisabled(npcCount === 0),
+        new ButtonBuilder().setCustomId('open_settings').setLabel('⚙️ 詳細設定').setStyle(ButtonStyle.Secondary),
     );
 
+    const canStart = !reason;
     const row2 = new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder().setCustomId('game_start').setLabel('ゲーム開始').setStyle(ButtonStyle.Success).setDisabled(!!reason),
-        new ButtonBuilder().setCustomId('npc_fill').setLabel(missing ? `NPCで補充（+${missing}）` : 'NPCで補充')
-            .setStyle(ButtonStyle.Secondary).setDisabled(!missing || !humanPlayers.length),
-        new ButtonBuilder().setCustomId('open_settings').setLabel('詳細設定').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('game_start').setLabel('▶️ ゲーム開始').setStyle(ButtonStyle.Success).setDisabled(!canStart),
+        new ButtonBuilder().setCustomId('lobby_cancel').setLabel('✖ 解散').setStyle(ButtonStyle.Danger),
     );
-    const controls = new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder().setCustomId('npc_add').setLabel('NPC +1').setStyle(ButtonStyle.Secondary).setDisabled(total >= MAX_PLAYERS),
-        new ButtonBuilder().setCustomId('npc_remove').setLabel('NPC −1').setStyle(ButtonStyle.Secondary).setDisabled(npcCount === 0),
-        new ButtonBuilder().setCustomId('lobby_cancel').setLabel('解散').setStyle(ButtonStyle.Danger),
-    );
+
+    if (missing && humanPlayers.length) {
+        row2.addComponents(new ButtonBuilder().setCustomId('npc_fill')
+            .setLabel(`NPCで補充（+${missing}）`).setStyle(ButtonStyle.Secondary));
+    }
 
     const presetOptions: any[] = [
         { label: '📋 スタンダード',          value: 'preset_standard',  description: '占い師のみ / 自動人狼 / 練習' },
@@ -150,7 +171,7 @@ export async function getLobbyPayload(game: GameState, userId: string, member?: 
             .addOptions(presetOptions)
     );
 
-    return { embeds: [embed], components: [row1, row2, controls, row3] };
+    return { embeds: [embed], components: [row1, row2, row3] };
 }
 
 // ============================================================
@@ -398,6 +419,12 @@ export async function safeDM(user: any, content: any): Promise<boolean> {
 
 export async function safeSend(channel: any, content: any): Promise<any> {
     if (!channel || typeof channel.send !== 'function') return null;
-    try { return await channel.send(content); }
+    let sent;
+    try { sent = await channel.send(content); }
     catch (e: any) { console.error(`[SafeSend] エラー: ${e.message}`); return null; }
+    if (typeof content?.content === 'string' && typeof channel.createMessageCollector === 'function') {
+        try { observeDayPost(channel, content.content); }
+        catch (e: any) { console.error('NPC discussion unavailable:', e.message); }
+    }
+    return sent;
 }

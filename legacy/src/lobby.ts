@@ -61,7 +61,10 @@ export async function openLobby(
 // 通常の開始処理には、募集画面と同じ条件を満たした場合だけ進む。
 export function handleLobbyButton(interaction: ButtonInteraction) {
     const action = interaction.customId;
-    if (!['lobby_help', 'lobby_share', 'npc_fill', 'game_start'].includes(action)) return;
+    if (action === 'lobby_share') {
+        return interaction.reply({ content: 'このボタンは提供を終了しました。', flags: MessageFlags.Ephemeral });
+    }
+    if (!['lobby_help', 'npc_fill', 'game_start'].includes(action)) return;
     const game = games.get(interaction.channelId);
     const reply = (content: string) => interaction.reply({
         content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] },
@@ -71,10 +74,6 @@ export function handleLobbyButton(interaction: ButtonInteraction) {
     }
     if (game.state !== 'recruiting') return reply('この募集は終了しています。');
     if (action === 'lobby_help') return interaction.reply(getPlayGuide(game.settings));
-    if (action === 'lobby_share') {
-        const invite = `一緒に人狼やらない？ 下のリンクから「参加する / 退出」を押すと参加できるよ！\n${interaction.message.url}`;
-        return reply(`このチャンネルを見られる友達に、下の文をコピーして送ってください。自動で通知は送りません。\n\`\`\`\n${invite}\n\`\`\``);
-    }
     if (interaction.user.id !== game.hostId) return reply('ゲーム開始とNPCの補充はホスト専用です。');
     const { total, missing, reason } = getLobbyStatus(game);
     if (action === 'game_start') return reason ? reply(reason) : undefined;

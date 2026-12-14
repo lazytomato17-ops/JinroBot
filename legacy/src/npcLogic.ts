@@ -34,6 +34,13 @@ function getTraits(personality: string): Traits {
     }
 }
 
+// 質問で公言した候補はその日の接戦だけで優先する。再戦時はPlayerが作り直される。
+const statedReads = new WeakMap<Player, { day: number; target: string }>();
+
+export function rememberRead(speaker: Player, day: number, target: string) {
+    statedReads.set(speaker, { day, target });
+}
+
 export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: string, reasonType: string } | string {
     let traitVals = getTraits(npc.personality || 'normal');
     if (npc.role === 'テルテル') traitVals.random = 100.0;
@@ -366,6 +373,9 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
         return "skip";
     }
 
-    const topId = sortedCandidates[0][0];
+    const [leader, topScore] = sortedCandidates[0];
+    const read = statedReads.get(npc);
+    const topId = read && read.day === game.dayCount && scores[read.target] >= 0
+        && topScore - scores[read.target] <= 5 ? read.target : leader;
     return { targetId: topId, reasonType: reasons[topId] || "gray" };
 }
