@@ -24,7 +24,7 @@ function grams(text: string) {
     return keys;
 }
 
-function train<L extends string>(trainingSet: Record<L, string[]>, threshold: number) {
+export function train<L extends string>(trainingSet: Record<L, string[]>, threshold: number, emphasizeTerms = false) {
     const corpus = (Object.keys(trainingSet) as L[])
         .flatMap(label => trainingSet[label].map(s => ({ label, keys: grams(s) })));
     const df = new Map<string, number>();
@@ -34,7 +34,9 @@ function train<L extends string>(trainingSet: Record<L, string[]>, threshold: nu
         const features = new Map<string, number>();
         let square = 0;
         for (const k of keys) {
-            const weight = (k.length === 1 ? 0.55 : 1) * (1 + Math.log((corpus.length + 1) / (1 + (df.get(k) ?? 0))));
+            // 文意判定の代替時は「誰にする」などの言い回しより、漢字・カタカナの語に重みを置く。
+            const scale = k.length === 1 ? 0.55 : emphasizeTerms && /^[一-龥ァ-ヴ]{2}$/.test(k) ? 4 : 1;
+            const weight = scale * (1 + Math.log((corpus.length + 1) / (1 + (df.get(k) ?? 0))));
             features.set(k, weight);
             square += weight * weight;
         }

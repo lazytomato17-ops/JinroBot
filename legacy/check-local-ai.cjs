@@ -43,6 +43,7 @@ async function check() {
     console.log("追加", question, intent, "期待値", expected);
   }
   console.log("追加例の一致", hits + "/" + extra.length);
+
   const cases = [
     ["npc", "今のところ【B】に入れるつもり。"],
     ["npc", "どの発言が引っかかった？ 理由を聞かせてほしい。"],
@@ -56,36 +57,39 @@ async function check() {
   let changed = 0;
   for (const [kind, draft] of cases) {
     const start = Date.now();
-    const line = await inspectDraft(kind, draft);
-    if (line !== draft) changed++;
-    console.log(kind, Date.now() - start, "ms", line === draft ? "原文" : "言い換え", quoteLine(line));
+    const line = await polish(kind, draft);
+    const words = s => s.normalize("NFKC").replace(/[、。?!\s]/gu, "");
+    const adopted = words(line) !== words(draft);
+    if (adopted) changed++;
+    console.log(kind, Date.now() - start, "ms", adopted ? "言い換え" : "原文", quoteLine(line));
   }
   console.log("文意の一致", correct + "/" + questions.length, "言い換えの採用", changed + "/" + cases.length);
   await conversation();
-  if (correct < 8 || !changed)
-    throw new Error("文意の一致が8件未満か、言い換えの採用が0件です。モデルの起動状態と応答時間を確認してください。");
-}
-
-// Print only generated candidates from the synthetic cases, never live conversations.
-async function inspectDraft(kind, draft) {
-  const client = require("./dist/legacy/src/localModel.js");
-  const original = client.localChat;
-  let candidate;
-  try {
-    client.localChat = async (...args) => candidate = await original(...args);
-    const line = await polish(kind, draft);
-    if (line === draft && candidate) console.log("検査前", JSON.stringify(candidate));
-    return line;
-  } finally { client.localChat = original; }
+  if (process.env.CI) {
+    const { evaluate, evaluateReplies, previewReplies } = require("./evaluate-npc.cjs");
+    const scores = await evaluate(interpretTurn);
+    const online = await evaluateReplies(withTable);
+    await previewReplies(withTable);
+    if (scores.original.correct < 18 || scores.original.wrong > 2 || scores.original.interruptions > 1 ||
+        online.correct < 34 || online.interruptions > 1) throw new Error("昼の会話で取り違えが増えました。");
+    if (!changed) throw new Error("言い換えの採用が0件です。");
+  }
+  if (correct < 8) throw new Error("文意の一致が8件未満です。モデルの起動状態と応答時間を確認してください。");
+  if (!changed) {
+    // 有効な応答がすべて原文と同じでも、モデルが動いていればセットアップは完了できる。
+    const { localChat } = require("./dist/legacy/src/localModel.js");
+    const probe = await localChat("日本語の挨拶を一言。", "こんにちは", 6000);
+    if (!probe || !/[ぁ-ん]/.test(probe)) throw new Error("文章生成モデルの応答を確認できませんでした。");
+    console.warn("モデルから応答がありましたが、今回の8件では原文を使いました。");
+  }
 }
 
 module.exports = { check };
 if (require.main === module) check().catch(error => { console.error(error.message); process.exitCode = 1; });
 
 // Exercise the real daytime message handler without logging into Discord.
-async function conversation() {
+async function withTable(run) {
   const { EventEmitter } = require("node:events");
-  const assert = require("node:assert/strict");
   const { initGame, games } = require("./dist/legacy/src/state.js");
   const { observeDayPost } = require("./dist/legacy/src/npcDiscussion.js");
   const { MSG, fill } = require("./dist/legacy/src/gameConfig.js");
@@ -96,28 +100,36 @@ async function conversation() {
   game.dayCount = 2;
   game.players = ["guest", "one", "two", "three"].map((id, i) =>
     ({ id, alive: true, isNpc: i !== 0, name: i ? "🤖NPC" + i : "テスト参加者" }));
-  game.evidence.push({ type: "divine", visible: true, from: "one", target: "three", day: 2, result: true });
+  game.evidence.push({ type: "divine", visible: true, from: "one", target: "three", day: 2, result: true },
+    { type: "divine", visible: true, from: "one", target: "two", day: 1, result: false });
   observeDayPost(channel, fill(MSG.day.morningAnnounce, { day: 2, alive: 4, duration: game.settings.discussionTime }));
-  async function ask(content) {
-    const reply = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("返事がありません　" + content)), 6000);
-      collector.emit("collect", { content, channelId: channel.id, author: { id: "guest" },
-        async reply(payload) {
-          clearTimeout(timeout);
-          setImmediate(() => resolve(payload.content));
-          return { id: String(game.chatLog.length) };
-        },
-      });
-    });
-    console.log("会話", content, "→", reply);
+  async function send(content) {
+    let reply;
+    const message = { content, channelId: channel.id, author: { id: "guest" },
+      async reply(payload) { reply = payload.content; return { id: String(game.chatLog.length) }; } };
+    for (const listener of collector.listeners("collect")) await listener(message);
     return reply;
   }
   try {
-    assert.match(await ask("NPC1、一票を託すならどこにするん"), /NPC1.*「.*NPC3.*」/);
-    assert.match(await ask("その結論に至った経緯って？"), /NPC1.*「.*占って黒.*」/);
+    return await run(send);
   } finally {
     collector.ended = true;
     collector.emit("end");
     games.delete(channel.id);
   }
+}
+
+async function conversation() {
+  const assert = require("node:assert/strict");
+  await withTable(async send => {
+    async function ask(text) {
+      const line = await send(text);
+      console.log("会話", text, "→", line);
+      return line;
+    }
+    assert.match(await ask("NPC1、一票を託すならどこにするん"), /NPC1.*「.*NPC3.*」/);
+    assert.match(await ask("その結論に至った経緯って？"), /NPC1.*「.*占って黒.*」/);
+    assert.match(await ask("NPC1、今日は誰に入れる？理由もお願い"), /NPC1.*NPC3.*占って黒/);
+    assert.match(await ask("NPC1、NPC2じゃなくてNPC3のことどう見てる？"), /NPC1.*NPC3.*黒/);
+  });
 }

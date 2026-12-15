@@ -2,7 +2,15 @@
 let busy = false;
 let retryAfter = 0;
 
-export async function localChat(prompt: string, user: string, timeout: number, prefix: string) {
+export type Shape = { starts: string[]; end: string };
+function grammar(shape?: Shape) {
+    if (!shape) return String.raw`root ::= "「" [^「」\n\r]+ "」"`;
+    // 固定の書き出しからモデルが選ぶ。続きは短い一文だけ生成する。
+    const alternatives = shape.starts.map(start => JSON.stringify('「' + start)).join(' | ');
+    return 'root ::= (' + alternatives + ')' + String.raw` [^「」\n\r?!？！。]{1,16} ` + JSON.stringify(shape.end + '」');
+}
+
+export async function localChat(prompt: string, user: string, timeout: number, shape?: Shape) {
     if (busy || Date.now() < retryAfter) return;
     busy = true;
     try {
@@ -11,7 +19,7 @@ export async function localChat(prompt: string, user: string, timeout: number, p
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 model: 'jinro', stream: false, max_tokens: 64, temperature: 0.3, top_k: 50, repeat_penalty: 1.05,
-                grammar: 'root ::= ' + JSON.stringify('「' + prefix) + String.raw` [^「」\n\r]+ "」"`,
+                grammar: grammar(shape),
                 chat_template_kwargs: { enable_thinking: false },
                 messages: [{ role: 'system', content: prompt }, { role: 'user', content: user }],
             }),

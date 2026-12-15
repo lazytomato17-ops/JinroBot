@@ -1,7 +1,8 @@
 import { escapeMarkdown, type MessageCollector, type Message, type TextChannel } from 'discord.js';
 import { continueTopic, consistency, findRemark, otherCandidate, topicOf, type Turn } from './npcTurns';
 import { classifyQuestion, classifyTurn, type Intent as BasicIntent } from './intentModel';
-import { interpretTurn } from './npcUnderstanding';
+import { matchLocally, understandTurn } from './npcUnderstanding';
+import { clarify, selectTopic, compoundQuestion, type Choice } from './npcFollowUp';
 import { games } from './state';
 import { discussionVoice, fill, MSG, GAYA_DICTIONARY, TIMING } from './gameConfig';
 import { polish, quoteLine } from './commentary';
@@ -14,7 +15,7 @@ type Intent = BasicIntent | 'switches' | 'yesterdaySeer' | 'change';
 type OpenIntent = 'invite' | 'consistent' | 'other' | 'outlook' | 'pushback' | 'sacrifice' | 'open';
 type Line = { speaker: Player; text: string; read: Read };
 type Read = Turn & { target?: Seat; rebuttal?: string; comparison?: string;
-    replyWhy?: string; quiet?: boolean; defense?: Defense; reset?: boolean; };
+    choices?: Choice; expectsName?: boolean; replyWhy?: string; quiet?: boolean; defense?: Defense; reset?: boolean; };
 const display = (seat: Seat) => escapeMarkdown(seat.name);
 const pick = <T>(items: T[]) => items[Math.floor(Math.random() * items.length)];
 
@@ -153,7 +154,7 @@ export function observeDayPost(channel: TextChannel, content: string) {
     });
     round.on('collect', message => {
         if (day !== game.dayCount || active.get(game) !== round) return;
-        conversation.answer(message, round).catch(e => console.error('NPC reply failed:', e.message));
+        return conversation.answer(message, round).catch(e => console.error('NPC reply failed:', e.message));
     });
 }
 
@@ -200,11 +201,18 @@ function turnIntent(q: string, addressed: boolean, subject: Player | undefined, 
     if (addressed && !subject && (!q || kind === 'invite' || /聞いて(?:も)?(?:いい|ええ)/.test(q))) return 'invite';
     if (addressed && /身内切|ライン切|仲間に(?:入れ|投票)|狼同士/.test(q)) return 'sacrifice';
     if (addressed && /一貫|ブレてない|ぶれてない|ずっと同じ/.test(q)) return 'consistent';
+    // 仮定で候補を外す質問は、投票宣言や占い結果の申告として扱わない。
+    if (addressed && followUp && /(?:白|村人|無実|違う|狼じゃない|間違い).*(?:たら|なら|仮定|場合|として)/.test(q) &&
+        /次|別|代わり|ほか|他|誰|だれ/.test(q)) return 'other';
     if (addressed && (kind === 'other' || /保留に|その次|[二2]番|次点|以外|ほかには|他には|除い|抜きで/.test(q))) return 'other';
-    if (addressed && subject && /の色/.test(q)) return 'opinion';
+    if (addressed && subject && /の色|評価|どんな感じ|どんなかんじ/.test(q)) return 'opinion';
     if (addressed && !subject && (kind === 'reserve' || /残したい|残すなら|吊りたくな/.test(q))) return 'trust';
-    if (addressed && !subject && /詰[みむん]|村の状況|あと何人|残り何人/.test(q)) return 'outlook';
+    if (addressed && !subject && /詰[みむん]|村の状況|あと何人|残り何人|(?:生存|生き|残っ).*(?:何人|何名)/.test(q)) return 'outlook';
     if (addressed && !subject && /どこ(?:行|い)く|どこ(?:行|い)こ|どこにする/.test(q)) return 'vote';
+    if (addressed && !subject && followUp) {
+        if (/(?:同意|納得|賛成|賛同|支持|共感)(?:は|に|し|でき)*(?:かね|ない|んわ|ません|づら)/.test(q)) return 'pushback';
+        if (/(?:わけ|訳|決定打|きっかけ|経緯|判断材料|判断基準|着眼点)(?:が|を|も|って|は|や|だ|教|聞|知|[?]|$)|何を(?:もと|元|基)に/.test(q)) return 'why';
+    }
     if (addressed && (kind === 'pushback' || /納得|違うと思|違くな|無理がある|決めつけ/.test(q))) return 'pushback';
     if (addressed && /自分で決め|自分の考え|お前の意見|君の意見/.test(q)) return 'suspect';
     const known = intentOf(q, addressed, !!subject);
@@ -304,7 +312,7 @@ class Conversation {
                 why: '票を入れる前から相手を疑ってたのか、決選で急に変えたのかも見たいんだ。', focus,
             };
         }
-        if (intent === 'invite') return { text: 'うん、聞くよ。どうした？' };
+        if (intent === 'invite') return { text: 'うん、聞くよ。どうした？', expectsName: true };
         if (intent === 'consistent') return consistency(game, npc, subject, this.reads, label);
         if (intent === 'other') return otherCandidate(game, npc, previous, prior?.target, subject, label, currentDefense(game, npc)?.subject);
         if (intent === 'outlook') {
@@ -320,8 +328,8 @@ class Conversation {
                 focus, why: reason ?? '自分が見落としてることがあるかもしれないから。' };
         }
         if (focus) return continueTopic(game, npc, focus, label, previous, this.reads.get(focus.id)?.target);
-        if (previous) return { text: '今のは誰の話？ 名前を教えてくれたら一緒に考えるよ。' };
-        return { text: 'うん、どうした？ 気になる人がいるなら名前も教えて。' };
+        if (previous?.choices) return { text: '誰か気になる人がいる？ 名前を教えて。', expectsName: true };
+        return clarify();
     }
 
 
@@ -331,12 +339,12 @@ class Conversation {
         const player = (id: string) => this.seats.find(p => p.id === id);
         const prior = this.reads.get(npc.id);
         const changed = prior && publicEvidence(game, npc.id).length !== this.claimCounts.get(npc.id);
-        if (intent === 'greet') return { text: pick(['よろしく。もう気になる人いる？', 'いるよ。今のところ誰を疑ってる？']) };
+        if (intent === 'greet') return { text: pick(['よろしく。もう気になる人いる？', 'いるよ。今のところ誰を疑ってる？']), expectsName: true };
         if (intent === 'previous' || intent === 'switches') return this.yesterdayVotes(npc, intent === 'switches', subject);
         if (intent === 'defend') return { text: pick(['どの発言が引っかかった？ 理由を聞かせてほしい。', '自分は村側だよ。どこが怪しかった？']) };
         if (intent === 'why') {
             const last = previous ?? this.lastLines.get(npc.id) ?? prior;
-            if (!last) return { text: 'どの話のこと？ 気になる人がいるなら名前を教えて。' };
+            if (!last) return { text: 'どの話のこと？ 気になる人がいるなら名前を教えて。', expectsName: true };
             if (last.why) return { text: last.why, why: last.why, focus: topicOf(last), excluded: last.excluded };
             if (last.target) return { focus: last.target, text: `${label(last.target)}はまだ勘だよ。はっきりした根拠はない。` };
             return { text: '今出てる情報だけだと、まだ決めきれないんだよね。' };
@@ -559,34 +567,48 @@ class Conversation {
             /昨日|きのう|入れた|入れてた|いれてた|投票した|決選/.test(q) && !/誰|だれ|変え|替え|つもり/.test(q);
         const topic = topicOf(context?.read);
         const ballotPoint = namedBallot && (named.length === 3 || topic === named[0]);
-        const atStart = /^(?:npc|えぬぴーしー|エヌピーシー)\d+/u.test(input);
+        const atStart = /^(?:ねえ|ねぇ|なあ|あのさ|おーい|ちょっと)?(?:npc|えぬぴーしー|エヌピーシー)\d+/u.test(input);
+        const solo = this.seats.filter(p => p.alive && !p.isNpc).length === 1;
+        const nameAnswer = !!(context?.read.expectsName && (reference || solo) && named.length === 1 &&
+            named[0] !== context.npc && /^(?:えっと|じゃあ|多分)?(?:かな|かも|だよ|のこと|やな|[?!。])*$/.test(q));
+        // 「NPC2じゃなくてNPC3」では、後ろの人が新しい話題。
+        const correction = named.length >= 2 && (named.length === 3 || !!context) && /(?:じゃなく|ではなく|やなく|じゃない方|じゃないほう)/.test(q)
+            && !/投票|吊|入れ|いれ/.test(q);
         const kind = ballotPoint ? 'ballot' : (context || named.length > 1) ? argumentIn(q) : undefined;
         // 直前に話題になった相手への反証では、文中の名前は呼びかけ先とは限らない。
-        const contextual = (pair || ballotPoint) && named.length === 2 || context &&
+        const contextual = nameAnswer || correction && named.length === 2 && context && named[0] !== context.npc ||
+            (pair || ballotPoint) && named.length === 2 || context &&
             named.length === 1 && named[0] !== context.npc &&
             (kind && (reference || topic === named[0] || /^(でも|いや|けど|だって)/.test(q)) ||
                 reference && (!atStart || /どう思う|どう見|について|のこと/.test(q)) ||
                 /^(?:は|なら|って|のほうは)[?]+$/.test(q) || !atStart && /^(でも|いや|じゃあ|けど|なら|だって|俺は|僕は|私は)/.test(q));
         const direct = contextual ? undefined : named[0];
         if (direct && (!direct.alive || !direct.isNpc)) return;
-        const subjects = direct ? named.slice(1) : named;
+        const subjects = correction ? named.slice(-1) : direct ? named.slice(1) : named;
         const self = /(?:俺|僕|私|自分|おれ|ぼく|わたし)(?:のこと|は|を|って)/.test(q);
         const subject = subjects[0] ?? (self && !/自分で決め|俺に乗っか/.test(q) ? asker : undefined);
         if (direct && named.length === 1 && !/[?]|誰|だれ|なんで|なぜ|どう/.test(q) &&
             /^(?:(?:俺|僕|私|自分|おれ|ぼく|わたし)(?:は|も)?)?(?:今日(?:は)?)?(?:に(?:投票|入れ|いれ)|(?:が|は|を)?(?:怪しい|あやしい|疑ってる|黒だ|狼だ|人狼だ)(?:と思う|と思ってる|よ|な|わ)?[。!]?$)/.test(q)) return;
-        const solo = this.seats.filter(p => p.alive && !p.isNpc).length === 1;
         const explicit = !!((direct && atStart) || (reference && context));
         const followUp = !!context && (!direct || direct === context.npc);
         const evidenceSubject = subject ?? (context && (!direct || direct === context.npc)
             ? this.seats.find(p => p === topic) : undefined);
         const confirmVote = namedBallot && !ballotPoint && !kind && direct;
+        const both = followUp && !subject && !quote && context?.read.choices &&
+            /^(?:どっちも|両方|両方とも|ふたつとも|二つとも|どちらも)(?:で|お願い|聞きたい|教えて)?[!。?]*$/.test(q) &&
+            context.read.choices.includes('trust') && context.read.choices.includes('suspect');
+        const choice = both ? 'suspect' : followUp && !subject && !quote ? selectTopic(q, context?.read.choices) : undefined;
+        const compound = (explicit || followUp) && !subject && !choice && !quote ? compoundQuestion(q) : undefined;
         const initial = quote && (explicit || solo && followUp) ? 'remark'
+            : choice ? choice
+            : compound ? compound
+            : nameAnswer || correction ? 'opinion'
             : pair && subjects.length === 2 ? 'compare'
             : confirmVote ? 'previous'
             : kind && evidenceSubject && (direct || context) ? 'argument'
             : turnIntent(q, !!direct || !!context, subject, followUp, explicit, solo);
         if (!initial) return;
-        const eligible = pair ? npcs.filter(p => !subjects.includes(p)) : npcs;
+        const eligible = pair && !correction ? npcs.filter(p => !subjects.includes(p)) : npcs;
         const npc = direct ?? (context && eligible.includes(context.npc) ? context.npc : undefined)
             ?? (solo && initial !== 'why' && eligible.length ? pick(eligible) : undefined);
         if (!npc?.alive || this.pending.has(asker.id) || this.pending.has(npc.id)) return;
@@ -596,12 +618,15 @@ class Conversation {
         const about = initial === 'argument' ? evidenceSubject : confirmVote ? npc : subject ?? (asksSelf ? npc : undefined);
         const publicCount = publicEvidence(game, npc.id).length;
         // 明確な質問や指名を小型モデルの推測で上書きしない。
-        const ambiguous = initial === 'open' || initial === 'suspect' && !subject &&
-            !classifyQuestion(q) && !/疑|怪し|あやし|黒|狼|気になる/.test(q);
-        const classify = process.env.JINRO_LOCAL_NLU === '1' && (explicit || followUp && solo) && ambiguous;
+        const ambiguous = !choice && !compound && (initial === 'open' ||
+            (initial === 'suspect' && !subject && !/^(?:誰|だれ)(?:が|を)?(?:疑|怪し|あやし|黒|狼|気になる)/.test(q)) ||
+            (initial === 'greet' && !explicit && followUp));
+        const addressed = explicit || followUp && solo;
+        const classify = process.env.JINRO_LOCAL_NLU === '1' && addressed && ambiguous;
         const byText = classify || ['open', 'pushback', 'other', 'remark'].includes(initial);
         const key = [asker.id, npc.id, initial, about?.id, subjects[1]?.id, kind, publicCount,
-            initial === 'argument' ? 0 : this.revisions.get(npc.id), byText ? input : undefined].join('/');
+            initial === 'argument' ? 0 : this.revisions.get(npc.id), byText ? input : undefined,
+            initial === 'why' || correction ? topic?.id : undefined, choice, compound, correction].join('/');
         const now = Date.now();
         for (const [id, at] of this.requests) if (now - at >= 10000) this.requests.delete(id);
         if (now - (this.requests.get(key) ?? -Infinity) < 5000) return;
@@ -612,14 +637,24 @@ class Conversation {
         let lines: Line[] = [];
         try {
             const previous = context?.npc.id === npc.id ? context.read : undefined;
-            const address = /^(?:🤖?npc|えぬぴーしー|エヌピーシー)\d+(?:さん|くん)?[、,:\s]*/u;
+            const address = /^(?:ねえ|ねぇ|なあ|あのさ|おーい|ちょっと)?[、,:\s]*(?:🤖?npc|えぬぴーしー|エヌピーシー)\d+(?:さん|くん)?[、,:\s]*/u;
             const question = direct && atStart ? message.content.normalize('NFKC').trim().toLowerCase().replace(address, '') : message.content;
-            const inferred = classify ? await interpretTurn(question, this.seats.map(p => p.name), !!previous) : undefined;
+            const meaning = classify ? await understandTurn(question, this.seats.map(p => p.name), !!previous) : undefined;
+            const inferred = meaning && 'intent' in meaning ? meaning.intent
+                : !meaning && ambiguous && addressed && !subject ? matchLocally(q) : undefined;
+            if (inferred === 'ignore' && !subject) return;
+            // 名前も返信もない雑談には、直前に会話していても割り込まない。
+            if (followUp && !explicit && !direct && !subject && !choice &&
+                (initial === 'greet' || (initial === 'open' && !inferred &&
+                    !/^(?:でも|いや|けど|だって|なら|じゃあ|それ|そいつ|その|そこ|あいつ|あの|さっき|ほか|他)/.test(q)))) return;
             if (round.ended || active.get(game) !== round || game.dividedGroups || game.winnerTeam || !npc.alive || !asker.alive) return;
             const opinionSubject = subject ?? this.seats.find(p => p === topicOf(previous));
-            const intent = inferred === 'opinion' && !opinionSubject || subject && inferred !== 'opinion'
-                ? initial : inferred ?? initial;
-            const read: Read = intent === 'remark' ? findRemark(game, quote![1], asker, npc, subject, this.label)
+            const intent = inferred === 'ignore' || (inferred === 'opinion' && !opinionSubject) ||
+                (subject && inferred !== 'opinion') ? initial : inferred ?? initial;
+            const options = meaning && 'alternatives' in meaning && !subject && !topicOf(previous) && !previous?.choices
+                ? meaning.alternatives : undefined;
+            const read: Read = options ? clarify(options)
+                : intent === 'remark' ? findRemark(game, quote![1], asker, npc, subject, this.label)
                 : intent === 'argument' ? this.respondToEvidence(npc, evidenceSubject!, kind!, subjects[1])
                 : intent === 'compare' ? this.compare(npc, subjects[0], subjects[1])
                 : intent === 'open' || intent === 'other' || intent === 'consistent' || intent === 'pushback' ||
@@ -632,14 +667,17 @@ class Conversation {
             const voice = discussionVoice(npc.personality ?? 'normal');
             const plan = intent === 'vote' && read.target;
             const description = intent === 'change' || intent === 'argument' ? read.comparison ?? read.text : read.text;
-            const text = plan ? `今のところ${this.label(plan)}に入れるつもり。` : description;
+            const answer = plan ? `今のところ${this.label(plan)}に入れるつもり。` : description;
+            const extra = both ? this.answerFor('trust', npc).text
+                : compound && read.why && !answer.includes(read.why) ? read.why : '';
+            const text = extra ? answer + ' ' + extra : answer;
             // 重複防止用のキーとは独立に、参照した公開情報と反証は原文のまま残す。
-            const keepFacts = !['invite', 'greet', 'vote', 'suspect', 'why', 'defend', 'opinion', 'trust'].includes(intent)
+            const keepFacts = both || compound || read.choices || !['invite', 'greet', 'vote', 'suspect', 'why', 'defend', 'opinion', 'trust'].includes(intent)
                 || /決選|票を変え|匿名|昨日|候補から外/.test(text);
             const draft = keepFacts ? text :
                 await polish('npc', text, voice === 'polite' ? '丁寧な口調。' : '友達と話す口調。', now + 4000 - Date.now());
             if (round.ended || active.get(game) !== round || game.dividedGroups || game.winnerTeam || !npc.alive || !asker.alive) return;
-            lines = this.linesFor(npc, read, draft, intent === 'suspect');
+            lines = this.linesFor(npc, read, draft, intent === 'suspect' && !compound && !both);
             for (const line of lines) this.pending.add(line.speaker.id);
             const reply = await message.reply({
                 content: lines.map(l => `**${display(l.speaker)}**　${quoteLine(l.text)}`).join('\n'),

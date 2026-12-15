@@ -291,7 +291,7 @@ test("local model sees public anonymous drafts only and bad responses keep the o
   const { generateMvpComment } = require("./dist/legacy/src/aiUtils.js");
   const { polish } = require("./dist/legacy/src/commentary.js");
   const calls = [];
-  let text = "占いで黒を引けたのは大きかったね。";
+  let text = "あそこでよく見抜いたね！";
   t.mock.method(globalThis, "fetch", async (url, options) => {
     calls.push({ url, options });
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: text } }] });
@@ -301,9 +301,9 @@ test("local model sees public anonymous drafts only and bad responses keep the o
   assert.equal(calls.length, 0);
   process.env.JINRO_LOCAL_LLM = "1";
   t.after(() => { delete process.env.JINRO_LOCAL_LLM; });
-  const quoted = `「${text}」`;
+  const quoted = "「そこで黒を引くのか！ " + text + "」";
   assert.equal(await generateMvpComment(mvp, ["secret-history"]), quoted);
-  text = quoted;
+  text = "「" + text + "」";
   assert.equal(await generateMvpComment(mvp, ["secret-history"]), quoted);
   assert.equal(calls.length, 2);
   const claim = "【A】に黒が出てるけど、まだ決めてない。";
@@ -1028,7 +1028,7 @@ test("generation skips busy requests, backs off on failure and recovers", async 
   const { polish } = require("./dist/legacy/src/commentary.js");
   const draft = "今のところ【A】に入れるつもり。";
   const changed = "今は【A】にしようと思ってる。";
-  let now = Date.now();
+  let now = Date.now() - 60000;
   t.mock.method(Date, "now", () => now);
   let fail;
   t.mock.method(globalThis, "fetch", async () => {
@@ -1047,4 +1047,92 @@ test("generation skips busy requests, backs off on failure and recovers", async 
   now += 1001;
   assert.equal(await polish("npc", draft), changed);
   assert.equal(globalThis.fetch.mock.calls.length, 2);
+});
+
+test("a bare name answers the NPC's question and a correction stays with the same speaker", async t => {
+  t.mock.method(Math, "random", () => 0.1);
+  const game = npcTable();
+  game.evidence.push(publicDivination("e", "c", false), publicDivination("e", "d", true));
+  await startDayPhase(game);
+  assert.match((await ask(game, "NPC1、おはよう")).content, /NPC1.*？/);
+  assert.match((await ask(game, "NPC2かな")).content, /NPC1.*NPC2.*白/);
+  assert.match((await ask(game, "ごめん、NPC2じゃなくてNPC3のこと")).content, /NPC1.*NPC3.*黒/);
+  assert.match((await ask(game, "なんで？")).content, /NPC1.*NPC4.*黒/);
+  assert.match((await ask(game, "NPC1、NPC3じゃなくてNPC2をどう思う？")).content, /NPC1.*NPC2.*白/);
+  assert.match((await ask(game, "なんで？")).content, /NPC1.*NPC4.*白/);
+});
+
+test("an unclear request offers two choices and the asker can select either one", async () => {
+  const game = npcTable();
+  game.players[4].isNpc = false;
+  game.evidence.push(publicDivination("b", "c", true), publicDivination("b", "d", false));
+  await startDayPhase(game);
+  const request = "ねえ、NPC1、ぶっちゃけそこんとこさ";
+  assert.match((await ask(game, request)).content, /NPC1.*誰を疑ってるか.*誰を信じてるか/);
+  assert.equal(await ask(game, "後者で", "e"), undefined);
+  assert.match((await ask(game, request, "e")).content, /NPC1.*聞きたい/);
+  assert.match((await ask(game, "後者で")).content, /NPC1.*NPC3.*白/);
+  assert.match((await ask(game, "1つ目！", "e")).content, /NPC1.*NPC2.*黒/);
+  assert.equal(await ask(game, "前者で"), undefined);
+});
+
+test("asking for the vote and its reason together answers both without a second speaker", async () => {
+  const game = npcTable();
+  game.evidence.push(publicDivination("b", "d", true));
+  await startDayPhase(game);
+  const answer = await ask(game, "NPC1、今日は誰に入れる？ 理由も聞きたい");
+  assert.match(answer.content, /NPC1.*NPC3に入れるつもり。.*占って黒/);
+  assert.equal(answer.content.split("\n").length, 1);
+  assert.match((await ask(game, "NPC1、誰を疑ってるかとその根拠を教えて")).content, /NPC1.*NPC3.*黒/);
+  assert.match((await ask(game, "NPC1、昨日誰に投票したの？なぜ？")).content, /匿名/);
+});
+
+test("uncertain semantic alternatives do not trigger a vote or hijack a named topic", async t => {
+  const game = npcTable();
+  game.evidence.push(publicDivination("b", "d", true));
+  await startDayPhase(game);
+  const semantics = require("./dist/legacy/src/npcUnderstanding.js");
+  t.mock.method(semantics, "understandTurn", async () => ({ alternatives: ["outlook", "vote"] }));
+  process.env.JINRO_LOCAL_NLU = "1";
+  t.after(() => { delete process.env.JINRO_LOCAL_NLU; });
+  assert.match((await ask(game, "NPC1、ぶっちゃけそこんとこさ")).content, /今の村の状況.*投票先/);
+  assert.equal(require("./dist/legacy/src/npcLogic.js").yesterdayRead(game.players[1], 3), undefined);
+  assert.match((await ask(game, "後ろのほう")).content, /NPC3に入れる/);
+  assert.match((await ask(game, "NPC1、NPC3の立ち回りが妙やわ")).content, /NPC3.*黒/);
+});
+
+test("both sides of a clarification use public results without exposing a hidden one", async () => {
+  const game = npcTable();
+  game.evidence.push(publicDivination("b", "d", true), publicDivination("b", "c", false),
+    { ...publicDivination("e", "c", true), visible: false });
+  await startDayPhase(game);
+  assert.match((await ask(game, "NPC1、ぶっちゃけそこんとこさ")).content, /それとも/);
+  const reply = await ask(game, "どっちも！");
+  assert.match(reply.content, /NPC1.*NPC3.*黒.*NPC2.*白/);
+  assert.doesNotMatch(reply.content, /NPC4/);
+  assert.equal(reply.content.split("\n").length, 1);
+});
+
+test("without AI, a side conversation after a vote is not an implicit question", async () => {
+  const game = npcTable();
+  game.evidence.push(publicDivination("b", "d", true));
+  await startDayPhase(game);
+  await ask(game, "NPC1 誰に投票する？");
+  for (const text of ["水取ってくる", "充電切れそう", "明日学校だるい"]) assert.equal(await ask(game, text), undefined);
+  assert.match((await ask(game, "どうして？")).content, /NPC1.*黒/);
+});
+
+test("an AI reaction cannot overwrite or embellish a recorded play", async t => {
+  const { polish } = require("./dist/legacy/src/commentary.js");
+  const draft = "2回も護衛に成功！ 3日目も襲撃先を読み切ったね。";
+  process.env.JINRO_LOCAL_LLM = "1";
+  t.after(() => { delete process.env.JINRO_LOCAL_LLM; });
+  let candidate = "その読み、さすがだね！";
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    choices: [{ finish_reason: "stop", message: { content: candidate } }],
+  }));
+  assert.equal(await polish("mvp", draft), draft + " " + candidate);
+  for (candidate of ["3回も守った！", "逆転勝利だね！", "敵を倒したのは占い師！", "@here おめでとう！", "あそこでの戦略が最高だね！"]) {
+    assert.equal(await polish("mvp", draft), draft);
+  }
 });
