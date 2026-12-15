@@ -11,9 +11,51 @@ const evaluation = {
   ignore: ["スマホの充電切れそう", "試合終わったら風呂入るわ", "明日の学校だるい", "今何時だっけ", "晩ご飯食べてくるね", "音量これで大丈夫？", "了解、ありがとな", "ちょっと席外す"],
 };
 
-async function evaluate(interpret) {
+// Reserved until after the reference set and confidence thresholds were changed.
+const reserve = {
+  "trust": [
+    "誰となら最後まで一緒に残れそう？",
+    "いったん村として置いていいとこある？"
+  ],
+  "vote": [
+    "今日一人減らすとしたら、どの人にするの",
+    "もし投票が今なら宛先は誰よ"
+  ],
+  "suspect": [
+    "今いちばん嘘ついてそうなの誰やと思う",
+    "この中で一人だけマークするなら？"
+  ],
+  "why": [
+    "何が決定打やったん？",
+    "そう考えた訳が知りたいな"
+  ],
+  "other": [
+    "その人と別でもう一人選べる？",
+    "一人目が無実と仮定したら次は誰やと思う"
+  ],
+  "pushback": [
+    "ごめん、その推理には乗れない",
+    "その見方、強引すぎへんか"
+  ],
+  "outlook": [
+    "村は今どんな感じになってる？",
+    "まだ生きてるのは何人？"
+  ],
+  "opinion": [
+    "参加者の立ち回り、どう評価する？",
+    "参加者にはどういう印象を持ってる？"
+  ],
+  "ignore": [
+    "水取ってくる",
+    "通知切るわ",
+    "音聞こえてるかな",
+    "明日テストなんだよね"
+  ]
+};
+
+async function measure(interpret, cases, label) {
   let correct = 0, abstained = 0, wrong = 0, interruptions = 0;
-  for (const [expected, lines] of Object.entries(evaluation)) {
+  for (const [expected, lines] of Object.entries(cases)) {
     for (const question of lines) {
       const intent = await interpret(question, [], true);
       if (expected === "ignore") {
@@ -24,10 +66,15 @@ async function evaluate(interpret) {
         continue;
       } else if (intent) wrong++;
       else abstained++;
-      console.log("評価 不一致", question, expected, "→", intent || "保留");
+      console.log("評価", label, "不一致", question, expected, "→", intent || "保留");
     }
   }
-  console.log("評価 一致", correct, "保留", abstained, "誤判定", wrong, "雑談の誤判定", interruptions);
+  console.log("評価", label, "一致", correct, "保留", abstained, "誤判定", wrong, "雑談の誤判定", interruptions);
   return { correct, abstained, wrong, interruptions };
+}
+async function evaluate(interpret) {
+  const original = await measure(interpret, evaluation, "比較用");
+  const fresh = await measure(interpret, reserve, "別セット");
+  return { original, fresh };
 }
 module.exports = { evaluate };

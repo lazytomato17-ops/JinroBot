@@ -43,7 +43,7 @@ async function check() {
     console.log("追加", question, intent, "期待値", expected);
   }
   console.log("追加例の一致", hits + "/" + extra.length);
-  await require("./evaluate-npc.cjs").evaluate(interpretTurn);
+  const scores = await require("./evaluate-npc.cjs").evaluate(interpretTurn);
   const cases = [
     ["npc", "今のところ【B】に入れるつもり。"],
     ["npc", "どの発言が引っかかった？ 理由を聞かせてほしい。"],
@@ -65,6 +65,8 @@ async function check() {
   }
   console.log("文意の一致", correct + "/" + questions.length, "言い換えの採用", changed + "/" + cases.length);
   await conversation();
+  if (process.env.CI && (scores.original.correct < 18 || scores.original.wrong > 2 || scores.original.interruptions > 1))
+    throw new Error("比較用の質問で誤認識が増えました。");
   if (correct < 8 || !changed)
     throw new Error("文意の一致が8件未満か、言い換えの採用が0件です。モデルの起動状態と応答時間を確認してください。");
 }
@@ -118,6 +120,8 @@ async function conversation() {
   try {
     assert.match(await ask("NPC1、一票を託すならどこにするん"), /NPC1.*「.*NPC3.*」/);
     assert.match(await ask("その結論に至った経緯って？"), /NPC1.*「.*占って黒.*」/);
+    assert.match(await ask("NPC1、今日は誰に入れる？理由もお願い"), /NPC1.*NPC3.*占って黒/);
+    assert.match(await ask("NPC1、NPC2じゃなくてNPC3のことどう見てる？"), /NPC1.*NPC3.*黒/);
   } finally {
     collector.ended = true;
     collector.emit("end");

@@ -1,30 +1,35 @@
-import { localChat } from './localModel';
+import { localChat, type Shape } from './localModel';
 
 // 入力はゲーム内の事実から組み立てた匿名の文だけ。質問原文やプレイヤー名は渡さない。
 type Kind = 'mvp' | 'npc';
 
-// 記録のある場面では事実部分をコードで保持し、感想だけを書いてもらう。
-function composition(kind: Kind, draft: string) {
-    const vote = draft.match(/^今のところ(【[A-O]】に)入れるつもり。$/);
+// 記録された事実を保持し、リアクションや聞き返しなどの短い一部分だけを生成する。
+type Composition = { task: string; input: string; lead?: string; shape?: Shape };
+function composition(kind: Kind, draft: string): Composition {
     if (kind === 'mvp') {
         const play = draft.match(/^.+?[！。](?=.+)/)?.[0] ?? draft;
-        const lead = /[0-9]/.test(play) ? (facts(play) === facts(draft) ? play : draft) : '';
-        const task = lead
-            ? 'この場面を見ていた友達として、良かったところを短くほめて。試合の説明を繰り返さず、感想だけ。'
-            : 'この活躍を友達に話す調子で、数字と事実を保って別の言い方でほめて。';
-        return { lead, task, input: lead || draft, prefix: '' };
+        const lead = facts(play) === facts(draft) ? play : draft;
+        const starts = /護衛|襲撃/.test(draft) ? ['よく', 'あそこで', 'その読み', 'そこまで']
+            : /投票|一票|決選/.test(draft) ? ['あの時', 'よく', 'あそこで', 'その判断']
+            : /黒|占い/.test(draft) ? ['よく', 'あそこで', 'そこを', 'その読み']
+            : ['よく', 'あそこで', '最後まで', 'あの場面'];
+        return { lead, shape: { starts, end: '！' }, input: lead,
+            task: '友達の活躍を見て驚いた。何がうまかったか、本人に短い一言で伝えて。結果の説明は要らない。' };
     }
-    if (vote) return { lead: '', task: '投票しようと思っている相手を短く伝えて。', input: draft, prefix: vote[1] };
+    const vote = draft.match(/^今のところ(【[A-O]】に)入れるつもり。$/);
+    if (vote) return { task: '自分が投票する予定の相手を答えて。', input: draft,
+        shape: { starts: [vote[1], '今は' + vote[1], '今日は' + vote[1]], end: '。' } };
     const parts = draft.match(/^(.+?[。！？])\s*(.+)$/);
     if (parts && /[？?]/.test(draft)) {
         const question = /[？?]$/.test(parts[2]);
-        return {
-            lead: parts[1], input: parts[2], prefix: '',
-            task: question ? '友達に同じことを尋ねる別の短い質問を一つ作って。' : '友達に同じお願いを別の表現で短く伝えて。',
-        };
+        const starts = /気になる人/.test(parts[2]) ? ['今、気になる人', '誰か気になる人', '気になる人']
+            : /誰を疑ってる/.test(parts[2]) ? ['今、誰を疑って', '誰が怪しいと', '今一番怪しいのは']
+            : /どうした/.test(parts[2]) ? ['どうした', '何か聞きたい', 'どうかした']
+            : /理由/.test(parts[2]) ? ['その理由', '理由を', 'もう少し理由を'] : undefined;
+        return { lead: parts[1], input: parts[2], shape: starts ? { starts, end: question ? '？' : '。' } : undefined,
+            task: question ? '同じ質問を別の言い方で短く聞いて。' : '同じお願いを別の言い方で短く伝えて。' };
     }
-    return { lead: '', task: '意味は変えず、別の言い方で友達に短く伝えて。質問には答えず質問のままにして。',
-        input: draft, prefix: '' };
+    return { task: '意味は変えず、別の言い方で短く伝えて。質問には答えず質問のままにして。', input: draft };
 }
 
 // AIの返答もローカルの文章も、表示時にだけ外側のカギ括弧をそろえる。
@@ -46,17 +51,18 @@ export async function polish(kind: Kind, draft: string, voice = '', remainingMs 
     if (kind === 'npc' && /占|黒|白|村人|村側|人狼|役職/.test(draft)) return draft;
     const limit = Math.min(kind === 'npc' ? 4000 : 6000, remainingMs);
     if (limit < 500) return draft;
-    const { lead, task, input, prefix } = composition(kind, draft);
+    const { lead, task, input, shape } = composition(kind, draft);
     const prompt = [task, voice || 'くだけた日本語。', '説明や前置きは不要。台詞一つだけ。'].join('\n');
-    const result = await localChat(prompt, input, limit, prefix);
+    const result = await localChat(prompt, input, limit, shape);
     if (!result) return draft;
     const phrase = result.replace(/^「([^「」]+)」[。]?$/, '$1').trim();
     if (lead && kind === 'npc' && phrase === input) return draft;
     if (lead && (!phrase || lead.includes(phrase) || phrase.includes(lead)
-        || /勝ち|負け|逆転|仲間|チーム|おかげで|全員|みんな|完璧|神|天才|最強|さらなる|素晴らしいです/.test(phrase))) return draft;
+        || /数字|事実|そのまま|繰り返|裏付け|友達|説明|最近|裏切|勝ち|負け|逆転|仲間|チーム|おかげで|全員|みんな|完璧|神|天才|最強|さらなる|素晴らしいです/.test(phrase))) return draft;
+    if (kind === 'mvp' && /票|黒|白|占|人狼|襲撃|護衛|村人|投票|霊能|騎士|勝利|敗北|役職|[0-9０-９]/.test(phrase)) return draft;
     const text = lead ? lead + ' ' + phrase : phrase;
     if (!text || text.length < 9 || text.length > Math.min(85, draft.length + (kind === 'mvp' ? 18 : 10)) || /[\r\n@<>`*_#「」]|https?:|NPC|MVP|運命|闇を|神業|伝説|覚醒|確定|絶対|無能|バカ|馬鹿/i.test(text)
-        || /(.{3,})\1|戦略|戦術|昼の話|プレー|セリフ|台詞|校正|言い換え|ておいて|なさい|黒の手|すべき|ましょう|と良い|といいよ|ください|はずだ|おすすめ/.test(text)
+        || /数字と事実|言葉遣い|指示通り|(.{3,})\1|戦略|戦術|昼の話|プレー|セリフ|台詞|校正|言い換え|ておいて|なさい|黒の手|すべき|ましょう|と良い|といいよ|ください|はずだ|おすすめ/.test(text)
         || (draft.includes('入れるつもり') &&
             !/^(?:今は|今なら|今のところ、?|今のところは|今日は|自分は|今回は)?【[A-O]】(?:さん)?に(?:入れる(?:つもり|よ|予定)|しようと思ってる)(?:だよ|だ|です|よ|かな|ね|なんだ)?[。!！]?$/.test(text))
         || (/聞きたい|聞いておきたい/.test(draft) && !/聞きたい|聞いておきたい/.test(text))
