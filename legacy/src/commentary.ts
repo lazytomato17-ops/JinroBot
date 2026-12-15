@@ -26,9 +26,11 @@ export async function polish(kind: keyof typeof instructions, draft: string, voi
     const limit = Math.min(kind === 'npc' ? 4000 : 6000, remainingMs);
     if (limit < 500) return draft;
     const prompt = [instructions[kind], voice,
-        '意味を変えずに、日本語で友達に送る短い一言に書き換える。数字・白黒・【A】などは変えない。セリフだけ出力。'
+        '次の台詞を友達との短い会話に合う別の言い方にして。数字や【A】等の記号、意味、質問の数は変えない。出力は「台詞」だけ。',
+        kind === 'mvp' ? '例　最終日まで生き残った！ → 「最後までよく生き残ったね！」'
+            : '例　どうしてそう思った？ → 「どこでそう感じたの？」',
     ].join('\n');
-    const result = await localChat(prompt, draft, limit);
+    const result = await localChat(prompt, '「' + draft + '」', limit);
     if (!result) return draft;
     const text = result.replace(/^「([^「」]+)」[。]?$/, '$1');
     if (!text || text.length < 9 || text.length > 85 || /[\r\n@<>`*_#「」]|https?:|NPC|MVP|運命|闇を|神業|伝説|覚醒|確定|絶対|無能|バカ|馬鹿/i.test(text)

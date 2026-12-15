@@ -10,7 +10,8 @@ export async function localChat(prompt: string, user: string, timeout: number) {
             method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                model: 'jinro', stream: false, max_tokens: 64, temperature: 0.1, top_k: 50, repeat_penalty: 1.05,
+                model: 'jinro', stream: false, max_tokens: 64, temperature: 0.3, top_k: 50, repeat_penalty: 1.05,
+                grammar: String.raw`root ::= "「" [^「」\n\r]+ "」"`,
                 chat_template_kwargs: { enable_thinking: false },
                 messages: [{ role: 'system', content: prompt }, { role: 'user', content: user }],
             }),

@@ -2,6 +2,8 @@
 
 Discordで遊べる、シンプルな人狼ゲームBotです。
 
+[WindowsでNPC会話とMVPのローカルAIを動かす手順](legacy/LOCAL_AI.md)
+
 ## 機能
 
 - 人間プレイヤー1人から遊べるNPC対応
