@@ -10,6 +10,14 @@ async function check() {
     ["一番疑っているのは誰？", "suspect"],
     ["さっきの発言の理由を教えて", "why"],
     ["今、誰を信用してる？", "trust"],
+    ["一票を託すならどこにするん", "vote"],
+    ["人狼っぽく見えるのはどいつかな", "suspect"],
+    ["その結論に至った経緯って？", "why"],
+    ["安心して背中を預けられるやついる？", "trust"],
+    ["その人抜きなら次点は？", "other"],
+    ["あと何人残ってるっけ", "outlook"],
+    ["参加者の印象ってどんな感じ？", "opinion"],
+    ["いや、その考えには賛成できないな", "pushback"],
   ];
   let correct = 0;
   for (const [question, expected] of questions) {

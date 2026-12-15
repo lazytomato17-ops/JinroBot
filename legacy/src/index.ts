@@ -62,7 +62,7 @@ http.createServer(async (req, res) => {
     const ready = startupReady && client.isReady();
     res.writeHead(ready ? 200 : 503, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(ready ? 'JinroBot legacy 33011bd / rating b2c12fa ready' : 'JinroBot starting');
-}).listen(Number(port), process.env.JINRO_HOME === '1' ? '127.0.0.1' : undefined, () => console.log(`🌐 ヘルスチェックサーバーがポート ${port} で起動しました！`));
+}).listen({ port: Number(port), host: process.env.JINRO_HOME === '1' ? '127.0.0.1' : undefined }, () => console.log(`🌐 ヘルスチェックサーバーがポート ${port} で起動しました！`));
 
 process.on('unhandledRejection', r => console.error('🚨 UnhandledRejection:', r));
 process.on('uncaughtException',  e => console.error('🚨 UncaughtException:', e));

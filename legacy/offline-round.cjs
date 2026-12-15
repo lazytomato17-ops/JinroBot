@@ -961,7 +961,7 @@ test("optional local understanding sees a masked turn and can only select a fixe
   game.evidence.push(publicDivination("b", "d", true));
   await startDayPhase(game);
   const sent = [];
-  let code = "B";
+  let code = "投票先";
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(url, "http://127.0.0.1:18083/v1/chat/completions");
     assert.equal(options.redirect, "error");
@@ -999,7 +999,7 @@ test("local understanding cannot send a late reply after discussion ends", async
   for (const c of game.collectors) if (!c.ended && c.filter?.(msg)) c.emit("collect", msg);
   assert.equal(typeof finish, "function");
   for (const c of [...game.collectors]) c.stop();
-  finish(Response.json({ choices: [{finish_reason: "stop", message: {content: "A"}}] }));
+  finish(Response.json({ choices: [{finish_reason: "stop", message: {content: "疑っている人"}}] }));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(replies, 0);
 });
