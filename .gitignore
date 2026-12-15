@@ -8,3 +8,5 @@ april/tomatobot-core/target/
 supabase/.temp/
 *.log
 .DS_Store
+
+legacy/.local-ai/

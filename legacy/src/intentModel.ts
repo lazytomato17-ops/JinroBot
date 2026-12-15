@@ -44,7 +44,7 @@ function train<L extends string>(trainingSet: Record<L, string[]>, threshold: nu
 
     const training = corpus.map(({ label, keys }) => ({ label, features: vector(keys) }));
 
-    return (question: string): Exclude<L, "ignore"> | undefined => {
+    return (question: string): L | undefined => {
         const query = vector(grams(question));
         const scores = new Map<L, number>();
         for (const { label, features } of training) {
@@ -53,15 +53,29 @@ function train<L extends string>(trainingSet: Record<L, string[]>, threshold: nu
             scores.set(label, Math.max(score, scores.get(label) ?? 0));
         }
         const [[best, first], [, second]] = [...scores].sort((a, b) => b[1] - a[1]);
-        if (best === 'ignore' || first < threshold || first - second < 0.08) return;
-        return best as Exclude<L, "ignore">;
+        if (first < threshold || first - second < 0.08) return;
+        return best;
     };
 }
 
-export const classifyQuestion = train(examples, 0.36);
+const questionModel = train(examples, 0.36);
+export function classifyQuestion(text: string) {
+    const intent = questionModel(text);
+    return intent === 'ignore' ? undefined : intent;
+}
+
+// 判別不能と、会話を終える相づち・雑談は別。判別不能なら発言者や話題を手掛かりにする。
+export const classifyTurn = train({
+    invite: ['ちょっと質問いいですか', '聞いてもいい', '相談していいかな', 'あのさ', 'おーい', 'ちょいええか'],
+    other: ['第二候補は', '他に気になる人は', 'ほかの候補も頼む', '次に疑うとしたら', '別の人を挙げて', 'その人を除いたら', '二番手は'],
+    reserve: ['村に残すなら', '残しておきたい人は', '外したいのは', '吊りたくない人いる', '村置きするなら'],
+    pushback: ['それは違うと思う', '納得いかないな', 'ちょっと強引じゃない', 'それは早すぎる', 'ほんまにそうなん', 'そこはないと思う', 'ピンとこない'],
+    ignore: ['おつかれ', 'おやすみ', 'サンキュー', '了解', 'ありがとう', 'りょ', 'なるほど', 'そうなんだ', '今何時', 'ごはん食べてくる', '晩ご飯は', '今日の天気', '明日の予定', 'お腹すいた', '今日学校だった'],
+}, 0.42);
+
 
 // 反証の言い換えは通常の質問と別に判定する。照合する事実がなければ説得は成立しない。
-export const classifyArgument = train({
+const argumentModel = train({
     ballot: ['昨日狼に票入れてたよ', '黒に投票してたやん', '人狼吊りに行ってたよね', '昨日狼吊ってるじゃん',
         '昨日の黒に入れとったで', '黒に票を投じてたよね', '昨日おおかみにいれてた', '狼に投票してなかったっけ'],
     white: ['占いから白もらってる', 'そこ白出てなかったっけ', '白判定出てたやん', '占われて白やったで',
@@ -71,3 +85,8 @@ export const classifyArgument = train({
     ignore: ['黒に入れるつもり', '誰に入れた', '昨日は誰に投票した', '誰が白い', '今日の占い結果は',
         'なんでそう思った', 'そいつ人狼だろ', 'どうして変えた', '白だと思う', 'ちょっと話して', '何の話', '意見聞かせて'],
 }, 0.47);
+
+export function classifyArgument(text: string) {
+    const intent = argumentModel(text);
+    return intent === 'ignore' ? undefined : intent;
+}
