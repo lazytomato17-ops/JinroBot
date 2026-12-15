@@ -44,7 +44,8 @@ async function check() {
     console.log(kind, Date.now() - start, "ms", line === draft ? "原文" : "言い換え", quoteLine(line));
   }
   console.log("文意の一致", correct + "/" + questions.length, "言い換えの採用", changed + "/" + cases.length);
-  if (!changed || !correct) throw new Error("文意の一致か言い換えの採用が0件です。接続先・応答時間・出力を確認してください。");
+  if (correct < 8 || !changed)
+    throw new Error("文意の一致が8件未満か、言い換えの採用が0件です。モデルの起動状態と応答時間を確認してください。");
 }
 
 module.exports = { check };

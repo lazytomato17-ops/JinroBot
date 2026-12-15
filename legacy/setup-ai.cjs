@@ -14,10 +14,10 @@ const platform = {
 const root = path.join(__dirname, ".local-ai");
 const build = path.join(root, tag + "-" + process.platform);
 const serverName = process.platform === "win32" ? "llama-server.exe" : "llama-server";
-const modelName = "Qwen3-0.6B-Q8_0.gguf";
+const modelName = "LFM2.5-1.2B-JP-202606-Q4_K_M.gguf";
 const model = path.join(root, modelName);
-const weights = "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/1eaf4d9657fe65ad10a51eab76a8db5b363bddaa/" + modelName;
-const modelSha = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031";
+const weights = "https://huggingface.co/LiquidAI/LFM2.5-1.2B-JP-202606-GGUF/resolve/8c74801fdfe71394c59d3f519b86de305ff49f00/" + modelName;
+const modelSha = "23d4d4060cb06463563f6e8644bbbc7d1cb0bfe4cf21d5edf3ccc6f515fd44bb";
 
 const encoder = path.join(root, "multilingual-e5-small-q8_0.gguf");
 const encoderURL = "https://huggingface.co/janusz-bit/multilingual-e5-small-gguf/resolve/main/multilingual-e5-small-q8_0.gguf";
@@ -68,7 +68,7 @@ async function setup() {
         fs.renameSync(file, dest);
       }
     }
-    console.log("llama.cpp " + tag + " / Qwen3 / multilingual-e5 準備完了");
+    console.log("llama.cpp " + tag + " / LFM2.5 JP / multilingual-e5 準備完了");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

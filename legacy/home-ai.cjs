@@ -1,4 +1,4 @@
-// Supervise the two local processes independently. No model downloads on startup.
+// Supervise the local processes independently. No model downloads on startup.
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -7,7 +7,7 @@ const { setTimeout: wait } = require("node:timers/promises");
 const { model, encoder, serverPath } = require("./setup-ai.cjs");
 
 const services = [
-  { label: "Qwen", model, port: 18083, args: ["-a", "jinro", "-c", "2048", "-np", "1", "--jinja"] },
+  { label: "LFM2.5 JP", model, port: 18083, args: ["-a", "jinro", "-c", "2048", "-np", "1", "--jinja"] },
   { label: "E5", model: encoder, port: 18084, args: ["-a", "e5", "--embedding", "--pooling", "mean",
     "-c", "4096", "-np", "8", "-b", "512", "-ub", "512"] },
 ];
@@ -18,7 +18,7 @@ function aiEnvironment() {
 
 function startAI({ model, port, args }) {
   const file = serverPath();
-  if (!file || !fs.existsSync(model)) throw new Error("先に setup-home.cmd または npm run home:setup を実行してください。");
+
   return spawn(file, ["-m", model, "--host", "127.0.0.1", "--port", String(port),
     ...args, "-t", "2", "-tb", "2", "--no-webui", "--log-disable"],
     { cwd: path.dirname(file), env: aiEnvironment(), stdio: "ignore", windowsHide: true });
@@ -78,8 +78,10 @@ function supervise(label, launch, probe, interval = 15000) {
 
 async function main(checkOnly) {
   process.chdir(__dirname);
+  if (!serverPath() || services.some(s => !fs.existsSync(s.model)) || !fs.existsSync("dist/legacy/src/index.js"))
+    throw new Error("先に setup-home.cmd または npm run home:setup を実行してください。");
   if (!checkOnly) {
-    const config = { ...require("dotenv").config().parsed, ...process.env };
+    const config = { ...require("dotenv").config({ processEnv: {} }).parsed, ...process.env };
     if (!config.DISCORD_TOKEN || !config.SUPABASE_URL || !(config.SUPABASE_SECRET_KEY || config.SUPABASE_KEY))
       throw new Error("legacy/.env に DISCORD_TOKEN、SUPABASE_URL、SUPABASE_SECRET_KEY を設定してください。");
     await unused(10000);

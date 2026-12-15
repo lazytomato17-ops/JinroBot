@@ -2,9 +2,7 @@
 let busy = false;
 let retryAfter = 0;
 
-export async function localChat(prompt: string, user: string, timeout: number, options: {
-    max_tokens: number; temperature: number; grammar?: string; top_k?: number; top_p?: number;
-}) {
+export async function localChat(prompt: string, user: string, timeout: number) {
     if (busy || Date.now() < retryAfter) return;
     busy = true;
     try {
@@ -12,7 +10,7 @@ export async function localChat(prompt: string, user: string, timeout: number, o
             method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                model: 'jinro', stream: false, ...options,
+                model: 'jinro', stream: false, max_tokens: 64, temperature: 0.1, top_k: 50, repeat_penalty: 1.05,
                 chat_template_kwargs: { enable_thinking: false },
                 messages: [{ role: 'system', content: prompt }, { role: 'user', content: user }],
             }),

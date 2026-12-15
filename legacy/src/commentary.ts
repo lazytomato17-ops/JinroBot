@@ -28,7 +28,7 @@ export async function polish(kind: keyof typeof instructions, draft: string, voi
     const prompt = [instructions[kind], voice,
         '意味を変えずに、日本語で友達に送る短い一言に書き換える。数字・白黒・【A】などは変えない。セリフだけ出力。'
     ].join('\n');
-    const result = await localChat(prompt, draft, limit, { max_tokens: 64, temperature: 0.35, top_k: 20, top_p: 0.8 });
+    const result = await localChat(prompt, draft, limit);
     if (!result) return draft;
     const text = result.replace(/^「([^「」]+)」[。]?$/, '$1');
     if (!text || text.length < 9 || text.length > 85 || /[\r\n@<>`*_#「」]|https?:|NPC|MVP|運命|闇を|神業|伝説|覚醒|確定|絶対|無能|バカ|馬鹿/i.test(text)
