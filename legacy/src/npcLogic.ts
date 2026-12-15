@@ -1,6 +1,8 @@
 // src/npcLogic.ts
 import { GameState, Player } from "./types";
-import { isWolfTeam } from "./roles";
+import { currentDefense } from './npcDebate';
+import { isActualWolf } from "./roles";
+import { ownBlack, publicEvidence, publicVotes } from "./npcKnowledge";
 
 // ==========================================
 // 性格ごとの重み付けパラメーター (RustのTraitsを移植)
@@ -35,27 +37,35 @@ function getTraits(personality: string): Traits {
 }
 
 // 質問で公言した候補はその日の接戦だけで優先する。再戦時はPlayerが作り直される。
-const statedReads = new WeakMap<Player, { day: number; target: string }>();
+const statedReads = new WeakMap<Pick<Player, 'id'>, { day: number; target: string; yesterday?: string }>();
+
+// 残すのはチャットで実際に公言した候補。匿名の投票先や質問本文は保存しない。
+export function yesterdayRead(speaker: Pick<Player, 'id'>, day: number) {
+    const prior = statedReads.get(speaker);
+    if (prior?.day === day - 1) return prior.target;
+    if (prior?.day === day) return prior.yesterday;
+}
 
 export function rememberRead(speaker: Player, day: number, target: string) {
-    statedReads.set(speaker, { day, target });
+    statedReads.set(speaker, { day, target, yesterday: yesterdayRead(speaker, day) });
 }
 
 export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: string, reasonType: string } | string {
-    let traitVals = getTraits(npc.personality || 'normal');
+    const traitVals = getTraits(npc.personality || 'normal');
     if (npc.role === 'テルテル') traitVals.random = 100.0;
 
+    const evidence = publicEvidence(game, npc.id);
+    const votes = publicVotes(game);
     const alivePlayers = game.players.filter(p => p.alive);
     const others = alivePlayers.filter(p => p.id !== npc.id);
 
-    // 🌟 絶対優先ロジック: 自分が黒出しした相手が生きているなら、絶対にそいつに投票する
-    for (const e of game.evidence) {
-        if (e.from === npc.id && (e.type === 'divine' || e.type === 'medium_co') && e.result === true) {
-            if (others.some(p => p.id === e.target)) {
-                return { targetId: e.target, reasonType: "black" };
-            }
-        }
-    }
+    // 決選でも推理材料は全員分、最終的に選べるのは残った候補だけ。
+    const runoff = game.isRevote ? new Set(game.revoteCandidates) : undefined;
+    const eligible = (id: string) => !runoff || runoff.has(id);
+
+    // 自分が公表した黒の優先順は、昼の回答と揃える。
+    const blackClaim = ownBlack(game, npc.id, evidence.filter(e => e.type === 'divine' && eligible(e.target)));
+    if (blackClaim) return { targetId: blackClaim.target, reasonType: "black" };
 
     let scores: Record<string, number> = {};
     let reasons: Record<string, string> = {};
@@ -69,33 +79,35 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
     // ==========================================
     const liars = new Set<string>();
     
-    // 検死官NPCの場合、死者の本当の役職を知っているため、嘘の占い結果を見抜ける
-    if (npc.role === '検死官') {
-        const deadPlayers = game.players.filter(p => !p.alive);
-        for (const dead of deadPlayers) {
-            const isWolf = dead.role === '人狼';
-            for (const e of game.evidence) {
-                if (e.visible && e.type === 'divine' && e.target === dead.id && e.result !== isWolf) {
-                    liars.add(e.from);
-                }
-            }
-        }
-    }
-    
-    // 自分が人間陣営なら、自分に黒を出してきた奴は嘘つき確定
-    if (!['人狼', '狂人', '狂信者', '妖術師'].includes(npc.role as string)) {
-        for (const e of game.evidence) {
-            if (e.visible && e.type === 'divine' && e.target === npc.id && e.result === true) {
-                liars.add(e.from);
+    // 検死官も処刑された人の役職一覧は見られない。実際の検死報告と照合する。
+    if (npc.role === '検死官' && game.coronerReport) {
+        const report = game.coronerReport.split('\n');
+        for (const dead of game.players) {
+            if (dead.alive || dead.deathReason === 'execution') continue;
+            const prefix = `▪ **${dead.name}** ➔ **【`;
+            const role = report.find(line => line.startsWith(prefix) && line.endsWith('】**'))?.slice(prefix.length, -3);
+            if (!role || game.players.filter(p => p.name === dead.name).length !== 1) continue;
+            const black = role === '狼憑き' || (role !== '白狼' && isActualWolf(role));
+            for (const e of evidence) {
+                if (e.type === 'divine' && e.target === dead.id && e.result !== black) liars.add(e.from);
             }
         }
     }
 
+    // 狼憑きは本物からも黒が出る。自分への黒だけで偽と断定しない。
+    if (npc.role !== '狼憑き' && !isActualWolf(npc.role ?? '') && !['狂人', '狂信者', '妖術師'].includes(npc.role ?? '')) {
+        for (const e of evidence) {
+            if (e.type === 'divine' && e.target === npc.id && e.result) liars.add(e.from);
+        }
+    }
+
     // 占い師と霊能者の結果の矛盾
-    for (const med of game.evidence) {
-        if (med.visible && med.type === 'medium_co') {
-            for (const seer of game.evidence) {
-                if (seer.visible && seer.type === 'divine' && seer.target === med.target) {
+    // 配役上、占いと霊能で色が違っても両方本物の可能性がある。
+    const ambiguous = game.settings.roles.some(r => ['white_wolf', 'wolf_possessed', 'cursed'].includes(r));
+    for (const med of evidence) {
+        if (!ambiguous && med.type === 'medium_co') {
+            for (const seer of evidence) {
+                if (seer.type === 'divine' && seer.target === med.target) {
                     if (seer.result !== med.result) {
                         liars.add(seer.from);
                         liars.add(med.from);
@@ -109,9 +121,8 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
     for (const liarId of Array.from(liars)) {
         if (scores[liarId] !== undefined) {
             scores[liarId] += 500.0 * traitVals.liar;
-            const isSelfHatan = game.evidence.some(e => e.from === liarId && e.target === npc.id && e.result === true);
-            if (npc.role === '検死官') reasons[liarId] = "coroner_truth";
-            else if (isSelfHatan) reasons[liarId] = "self_破綻";
+            const isSelfHatan = evidence.some(e => e.type === 'divine' && e.from === liarId && e.target === npc.id && e.result === true);
+            if (isSelfHatan) reasons[liarId] = "self_破綻";
             else reasons[liarId] = "liar";
         }
     }
@@ -123,8 +134,8 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
     const confirmedWhites = new Set<string>();
     const confirmedBlacks = new Set<string>();
 
-    for (const e of game.evidence) {
-        if (e.visible && e.type === 'divine' && !liars.has(e.from)) {
+    for (const e of evidence) {
+        if (e.type === 'divine' && !liars.has(e.from)) {
             const seer = game.players.find(p => p.id === e.from);
             if (seer && seer.alive) validSeers.add(e.from);
             
@@ -152,7 +163,7 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
     const claimedEnemies = new Set<string>();
     const claimedTeruteru = new Set<string>();
 
-    for (const e of game.evidence) {
+    for (const e of evidence) {
         const p = game.players.find(pl => pl.id === e.from);
         if (p && p.alive) {
             isCoSet.add(e.from);
@@ -189,18 +200,19 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
     // ==========================================
     // 3. ローラー＆ライン考察
     // ==========================================
-    const publicVotes = game.settings.voteTransparency === 'public' ? game.voteLog ?? [] : [];
+    const room = game.dividedGroups && [game.dividedGroups.roomA, game.dividedGroups.roomB].find(ids => ids.includes(npc.id));
     const chatCounts: Record<string, number> = {};
     game.chatLog?.filter(l => l.day === game.dayCount).forEach(l => {
         chatCounts[l.id] = (chatCounts[l.id] || 0) + 1;
     });
 
+    const countFor = (id: string) => room && !room.includes(id) ? undefined : chatCounts[id] || 0;
     for (const p of others) {
         const id = p.id;
-        const chatCount = chatCounts[id] || 0;
+        const chatCount = countFor(id);
 
         let hasGoodVote = false;
-        for (const log of publicVotes) {
+        for (const log of votes) {
             const myVote = log.votes[id];
             if (myVote && (liars.has(myVote) || confirmedBlacks.has(myVote))) {
                 hasGoodVote = true;
@@ -208,8 +220,8 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
         }
 
         let isProtectingLiar = false;
-        for (const e of game.evidence) {
-            if (e.from === id && e.result === false && liars.has(e.target)) {
+        for (const e of evidence) {
+            if (e.type === 'divine' && e.from === id && e.result === false && liars.has(e.target)) {
                 isProtectingLiar = true;
             }
         }
@@ -221,7 +233,7 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
             } else {
                 if (scores[id] !== undefined) {
                     scores[id] += 80.0 * traitVals.roller;
-                    if (chatCount <= game.dayCount) scores[id] += 40.0;
+                    if (chatCount !== undefined && chatCount <= game.dayCount) scores[id] += 40.0;
                     if (hasGoodVote) scores[id] -= 30.0; else if (game.dayCount >= 3) scores[id] += 30.0;
                     if (isProtectingLiar) { scores[id] += 80.0; reasons[id] = "line_defense"; }
                 }
@@ -236,7 +248,7 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
             } else {
                 if (scores[id] !== undefined) {
                     scores[id] += 80.0 * traitVals.roller;
-                    if (chatCount <= game.dayCount) scores[id] += 40.0;
+                    if (chatCount !== undefined && chatCount <= game.dayCount) scores[id] += 40.0;
                     if (hasGoodVote) scores[id] -= 30.0; else if (game.dayCount >= 3) scores[id] += 30.0;
                     if (isProtectingLiar) { scores[id] += 80.0; reasons[id] = "line_defense"; }
                 }
@@ -248,7 +260,7 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
     // ==========================================
     // 4. 過去の投票ログからの私怨＆論理
     // ==========================================
-    const lastLog = publicVotes.at(-1);
+    const lastLog = votes.at(-1);
     if (lastLog) {
         const suspects = new Set(liars);
         confirmedBlacks.forEach(b => suspects.add(b));
@@ -292,8 +304,7 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
                 scores[id] += 20.0 * traitVals.gray;
                 if (game.dayCount >= 3) scores[id] += 30.0;
                 
-                const chatCount = chatCounts[id] || 0;
-                if (chatCount === 0) {
+                if (countFor(id) === 0) {
                     scores[id] += 15.0 * traitVals.silence;
                     // 🌟 理由を「ただのグレー」から「無口なグレー」に解像度アップ
                     if (reasons[id] === "gray") reasons[id] = "quiet_gray";
@@ -302,18 +313,26 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
         }
     }
 
+    // 公開情報に裏付けられた反論だけを、接戦の判断材料にする。
+    const defense = currentDefense(game, npc);
+    if (defense && scores[defense.subject] !== undefined && scores[defense.subject] < 100 &&
+        !confirmedBlacks.has(defense.subject) && !liars.has(defense.subject)) {
+        const weight = defense.kind === 'ballot' ? 18 + 6 * traitVals.logical : 10;
+        scores[defense.subject] -= weight;
+    }
+
     // ==========================================
     // 6. 陣営・役職特有のえげつない戦術（身内切り・狂人ムーブ）
     // ==========================================
     
     // 🐺 人狼の戦術
-    if (['人狼', '狂信者'].includes(npc.role as string)) {
-        const wolfIds = new Set(alivePlayers.filter(p => p.role === '人狼').map(p => p.id));
+    if (isActualWolf(npc.role ?? '') || npc.role === '狂信者') {
+        const wolfIds = new Set(alivePlayers.filter(p => isActualWolf(p.role ?? '')).map(p => p.id));
         
         // ① パワープレイ（PP）判定：人狼側が半数以上なら、村人を堂々と処刑する
         if (wolfIds.size >= alivePlayers.length - wolfIds.size) {
-            const target = others.find(p => !wolfIds.has(p.id));
-            if (target) return { targetId: target.id, reasonType: "wolf_pp" };
+            const choices = others.filter(p => eligible(p.id) && !wolfIds.has(p.id));
+            if (choices.length) return { targetId: choices[Math.floor(Math.random() * choices.length)].id, reasonType: "gray" };
         }
         
         // ② 身内切り（トカゲの尻尾切り）ロジック
@@ -322,7 +341,7 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
                 if (scores[wId] >= 300.0) {
                     // 仲間が既に村から猛烈に疑われている場合、かばうと自分も疑われるため「あえて見捨てて一緒に叩く」
                     scores[wId] += 150.0;
-                    reasons[wId] = "wolf_cut_ties";
+                    // 発言には既にある公開情報の理由だけを使う。
                 } else {
                     // まだバレていない仲間は絶対に守る
                     scores[wId] = -9999.0;
@@ -339,7 +358,6 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
             if (confirmedWhites.has(id) || claimedSeers.has(id)) {
                 if (scores[id] !== undefined) {
                     scores[id] += 40.0;
-                    if (reasons[id] === "gray") reasons[id] = "madman_chaos";
                 }
             }
         }
@@ -366,16 +384,19 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
     }
 
     const sortedCandidates = Object.entries(scores)
-        .filter(([, s]) => s > -9000.0)
+        .filter(([id, s]) => eligible(id) && s > -9000.0)
         .sort((a, b) => b[1] - a[1]);
 
-    if (sortedCandidates.length === 0) {
+    if (!sortedCandidates.length || (runoff?.has("skip") && sortedCandidates[0][1] < 0)) {
         return "skip";
     }
 
-    const [leader, topScore] = sortedCandidates[0];
+    // 同点のときだけ抽選。入室順やNPC番号が推理のヒントにならないようにする。
+    const topScore = sortedCandidates[0][1];
+    const tied = sortedCandidates.filter(([, value]) => value === topScore);
+    const leader = tied.length === 1 ? tied[0][0] : tied[Math.floor(Math.random() * tied.length)][0];
     const read = statedReads.get(npc);
-    const topId = read && read.day === game.dayCount && scores[read.target] >= 0
+    const topId = read && read.day === game.dayCount && eligible(read.target) && scores[read.target] >= 0
         && topScore - scores[read.target] <= 5 ? read.target : leader;
     return { targetId: topId, reasonType: reasons[topId] || "gray" };
 }
