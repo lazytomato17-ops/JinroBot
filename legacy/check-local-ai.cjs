@@ -43,6 +43,7 @@ async function check() {
     console.log("追加", question, intent, "期待値", expected);
   }
   console.log("追加例の一致", hits + "/" + extra.length);
+  await require("./evaluate-npc.cjs").evaluate(interpretTurn);
   const cases = [
     ["npc", "今のところ【B】に入れるつもり。"],
     ["npc", "どの発言が引っかかった？ 理由を聞かせてほしい。"],
