@@ -4,25 +4,29 @@ const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
 const { setTimeout: wait } = require("node:timers/promises");
-const { model, serverPath } = require("./setup-ai.cjs");
+const { model, encoder, serverPath } = require("./setup-ai.cjs");
 
-const base = "http://127.0.0.1:18083";
+const services = [
+  { label: "Qwen", model, port: 18083, args: ["-a", "jinro", "-c", "2048", "-np", "1", "--jinja"] },
+  { label: "E5", model: encoder, port: 18084, args: ["-a", "e5", "--embedding", "--pooling", "mean",
+    "-c", "4096", "-np", "8", "-b", "512", "-ub", "512"] },
+];
 function aiEnvironment() {
   const allowed = ["SystemRoot", "WINDIR", "PATH", "TEMP", "TMP", "TMPDIR", "HOME", "LANG"];
   return Object.fromEntries(allowed.filter(k => process.env[k]).map(k => [k, process.env[k]]));
 }
 
-function startAI() {
+function startAI({ model, port, args }) {
   const file = serverPath();
   if (!file || !fs.existsSync(model)) throw new Error("先に setup-home.cmd または npm run home:setup を実行してください。");
-  return spawn(file, ["-m", model, "--host", "127.0.0.1", "--port", "18083", "-a", "jinro",
-    "-c", "2048", "-np", "1", "-t", "2", "-tb", "2", "--jinja", "--no-webui", "--log-disable"],
+  return spawn(file, ["-m", model, "--host", "127.0.0.1", "--port", String(port),
+    ...args, "-t", "2", "-tb", "2", "--no-webui", "--log-disable"],
     { cwd: path.dirname(file), env: aiEnvironment(), stdio: "ignore", windowsHide: true });
 }
 
-async function healthy() {
+async function healthy(port) {
   try {
-    const response = await fetch(base + "/health", { signal: AbortSignal.timeout(2000), redirect: "error" });
+    const response = await fetch("http://127.0.0.1:" + port + "/health", { signal: AbortSignal.timeout(2000), redirect: "error" });
     return response.ok && (await response.json()).status === "ok";
   } catch { return false; }
 }
@@ -80,26 +84,30 @@ async function main(checkOnly) {
       throw new Error("legacy/.env に DISCORD_TOKEN、SUPABASE_URL、SUPABASE_SECRET_KEY を設定してください。");
     await unused(10000);
   }
-  await unused(18083);
+  for (const service of services) await unused(service.port);
   const stops = [];
   const shutdown = () => { while (stops.length) stops.pop()(); };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
   process.once("exit", shutdown);
   if (checkOnly) {
-    const ai = startAI();
-    stops.push(() => ai.kill());
-    ai.once("error", e => console.error(e.code));
     try {
-      for (let i = 0; i < 60; i++) {
-        if (ai.exitCode !== null || !ai.pid) throw new Error("llama-server が起動できませんでした。終了コード " + ai.exitCode);
-        if (await healthy()) return await require("./check-local-ai.cjs").check();
-        await wait(500);
+      for (const service of services) {
+        const ai = startAI(service);
+        stops.push(() => ai.kill());
+        ai.once("error", e => console.error(e.code));
+        const until = Date.now() + 60000;
+        while (!(await healthy(service.port))) {
+          if (ai.exitCode !== null || !ai.pid) throw new Error(service.label + " の起動失敗。終了コード " + ai.exitCode);
+          if (Date.now() >= until) throw new Error(service.label + " 起動タイムアウト");
+          await wait(500);
+        }
       }
-      throw new Error("AIの起動がタイムアウトしました。");
+      return await require("./check-local-ai.cjs").check();
     } finally { shutdown(); }
   }
-  stops.push(supervise("AI", startAI, healthy));
+  for (const service of services)
+    stops.push(supervise(service.label, () => startAI(service), () => healthy(service.port)));
   stops.push(supervise("Bot", () => spawn(process.execPath, ["-r", "dotenv/config", "dist/legacy/src/index.js"], {
     cwd: __dirname, stdio: "inherit",
     env: { ...process.env, JINRO_HOME: "1", PORT: "10000", JINRO_LOCAL_LLM: "1", JINRO_LOCAL_NLU: "1" },

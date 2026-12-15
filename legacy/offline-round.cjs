@@ -294,7 +294,6 @@ test("local model sees public anonymous drafts only and bad responses keep the o
   let text = "占いで黒を引けたのは大きかったね。";
   t.mock.method(globalThis, "fetch", async (url, options) => {
     calls.push({ url, options });
-    if (!text) throw Error("offline");
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: text } }] });
   });
   const mvp = { name: "hidden-name", role: "占い師", reason: "占いで黒判定" };
@@ -311,7 +310,7 @@ test("local model sees public anonymous drafts only and bad responses keep the o
   assert.equal(await polish("npc", claim), claim);
   assert.equal(calls.length, 2);
   const draft = "今のところ【A】に入れるつもり。";
-  for (text of ["@everyone 【A】に入れよう。", "【A】の白は信じてるよ。", "今のところ【B】に入れるよ。", "【A】に入れると良い。", "【A】に入るようですね。", ""]) {
+  for (text of ["@everyone 【A】に入れよう。", "【A】の白は信じてるよ。", "今のところ【B】に入れるよ。", "【A】に入れると良い。", "【A】に入るようですね。", "【A】に入れるよ。村側だよ。", "【A】に入れるよ。君は？"]) {
     assert.equal(await polish("npc", draft), draft);
   }
   const reason = "昨日の票だよ。自分のどこが怪しかったのか、理由を聞いておきたい。";
@@ -961,26 +960,34 @@ test("optional local understanding sees a masked turn and can only select a fixe
   game.evidence.push(publicDivination("b", "d", true));
   await startDayPhase(game);
   const sent = [];
-  let code = "投票先";
+  let invalid = false;
   t.mock.method(globalThis, "fetch", async (url, options) => {
-    assert.equal(url, "http://127.0.0.1:18083/v1/chat/completions");
+    assert.equal(url, "http://127.0.0.1:18084/v1/embeddings");
     assert.equal(options.redirect, "error");
-    sent.push(JSON.parse(options.body));
-    return Response.json({ choices: [{finish_reason: "stop", message:{content: code}}] });
+    const { input } = JSON.parse(options.body);
+    sent.push(input);
+    return Response.json({ data: input.map((line, index) => {
+      const embedding = Array(384).fill(0);
+      embedding[index === 0 || line.includes("投票先") ? 0 : 1] = 1;
+      return { index, embedding: invalid ? ["@everyone NPC2は黒だよ"] : embedding };
+    }).reverse() });
   });
   process.env.JINRO_LOCAL_NLU = "1";
   t.after(() => { delete process.env.JINRO_LOCAL_NLU; });
   const line = await ask(game, "NPC1、はるきと運命を共にするなら行き先は？");
   assert.match(line.content, /NPC3に入れるつもり/);
   assert.equal(sent.length, 1);
-  const userText = sent[0].messages[1].content;
+  const userText = sent[0][0];
   assert.match(userText, /行き先/);
   assert.doesNotMatch(userText, /はるき|npc1|private-history|占い師|人狼|黒/);
-  code = "@everyone NPC2は黒だよ";
+  const clock = Date.now();
+  t.mock.method(Date, "now", () => clock - 60000);
+  invalid = true;
   const fallback = await ask(game, "NPC1、NPC2の挙動、妙に引っかかるなあ");
   assert.doesNotMatch(fallback.content, /@everyone|黒だよ/);
   assert.match(fallback.content, /NPC2/);
   assert.equal(sent.length, 2);
+  assert.equal(sent[1].length, 1);
   await ask(game, "NPC1、https://example.com/を見て");
   assert.equal(sent.length, 2);
   assert.equal(getNpcVoteTarget(game.players[1], game).targetId, "d");
@@ -999,7 +1006,7 @@ test("local understanding cannot send a late reply after discussion ends", async
   for (const c of game.collectors) if (!c.ended && c.filter?.(msg)) c.emit("collect", msg);
   assert.equal(typeof finish, "function");
   for (const c of [...game.collectors]) c.stop();
-  finish(Response.json({ choices: [{finish_reason: "stop", message: {content: "疑っている人"}}] }));
+  finish(Response.json({ data: [{ index: 0, embedding: [1, ...Array(383).fill(0)] }] }));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(replies, 0);
 });

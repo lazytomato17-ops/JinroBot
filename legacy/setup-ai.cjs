@@ -19,6 +19,10 @@ const model = path.join(root, modelName);
 const weights = "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/1eaf4d9657fe65ad10a51eab76a8db5b363bddaa/" + modelName;
 const modelSha = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031";
 
+const encoder = path.join(root, "multilingual-e5-small-q8_0.gguf");
+const encoderURL = "https://huggingface.co/janusz-bit/multilingual-e5-small-gguf/resolve/main/multilingual-e5-small-q8_0.gguf";
+const encoderSha = "3a98dd889ee152d923991c60df2fad21e39f7441a5ee302a0a050d5137993b60";
+
 function serverPath(dir = build) {
   if (!fs.existsSync(dir)) return;
   const file = fs.readdirSync(dir, { recursive: true }).find(name => path.basename(name) === serverName);
@@ -56,17 +60,19 @@ async function setup() {
       if (!serverPath(unpack)) throw new Error("llama-server が見つかりません。");
       fs.renameSync(unpack, build);
     }
-    if (fs.existsSync(model)) await verify(model, modelSha);
-    else {
-      const file = path.join(tmp, modelName);
-      await download(weights, file, modelSha);
-      fs.renameSync(file, model);
+    for (const [dest, url, hash] of [[model, weights, modelSha], [encoder, encoderURL, encoderSha]]) {
+      if (fs.existsSync(dest)) await verify(dest, hash);
+      else {
+        const file = path.join(tmp, path.basename(dest));
+        await download(url, file, hash);
+        fs.renameSync(file, dest);
+      }
     }
-    console.log("llama.cpp " + tag + " / " + modelName + " 準備完了");
+    console.log("llama.cpp " + tag + " / Qwen3 / multilingual-e5 準備完了");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-module.exports = { setup, serverPath, model, verify };
+module.exports = { setup, serverPath, model, encoder, verify };
 if (require.main === module) setup().catch(error => { console.error(error.message); process.exitCode = 1; });
