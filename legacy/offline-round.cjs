@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 // Offline tests must never make provider calls, including in a developer shell.
 delete process.env.JINRO_LOCAL_LLM;
+delete process.env.JINRO_LOCAL_NLU;
 const { EventEmitter } = require("node:events");
 const { test, afterEach } = require("node:test");
 const { games, initGame, resetGame } = require("./dist/legacy/src/state.js");
@@ -369,10 +370,10 @@ function discussionTable() {
   return game;
 }
 
-async function ask(game, content, id = "a") {
+async function ask(game, content, id = "a", reference) {
   let response;
-  const message = { channelId: game.channel.id, author: { id }, content,
-    async reply(payload) { response = payload; },
+  const message = { channelId: game.channel.id, author: { id }, content, reference,
+    async reply(payload) { response = payload; return { id: "reply-" + game.chatLog.length }; },
   };
   for (const c of game.collectors) {
     if (!c.ended && c.filter?.(message)) c.emit("collect", message);
@@ -882,4 +883,135 @@ test("a challenge to a quiet read needs a public contribution and stays local to
   assert.notEqual(discuss(game, game.players[1]).target?.id, "c");
   game.dayCount++;
   assert.equal(require("./dist/legacy/src/npcDebate.js").currentDefense(game, game.players[1]), undefined);
+});
+
+test("unfamiliar remarks follow the named player, without treating a player's take as a vote", async t => {
+  t.mock.method(globalThis, "fetch", () => { throw Error("offline discussion must not make a request"); });
+  const game = npcTable();
+  game.evidence.push(publicDivination("b", "d", true));
+  await startDayPhase(game);
+  const line = await ask(game, "ＮＰＣ１、ＮＰＣ３の立ち回り、なんかふわふわしとらん？");
+  assert.match(line.content, /NPC1.*NPC3.*黒/);
+  assert.match((await ask(game, "なんで？")).content, /NPC3.*黒/);
+  assert.match((await ask(game, "NPC1、俺はNPC2かなあ")).content, /NPC2/);
+  assert.match((await ask(game, "いや、ぜんぜん腑に落ちへん")).content, /NPC2/);
+  assert.equal(getNpcVoteTarget(game.players[1], game).targetId, "d");
+  assert.equal(globalThis.fetch.mock.calls.length, 0);
+});
+
+test("a runner-up and their reasons never overwrite the NPC's main read", async t => {
+  t.mock.method(Math, "random", () => 0.1);
+  const game = npcTable();
+  game.evidence.push(publicDivination("b", "c", true));
+  await startDayPhase(game);
+  assert.match((await ask(game, "NPC1 誰が怪しい？")).content, /NPC2/);
+  const other = await ask(game, "じゃあその次は？");
+  assert.match(other.content, /NPC2を外すなら.*NPC3/);
+  assert.match((await ask(game, "その根拠は？")).content, /NPC3/);
+  assert.doesNotMatch((await ask(game, "ならそいつ以外で")).content, /なら.*NPC2かな/);
+  assert.match((await ask(game, "結局どこ行くん")).content, /NPC2に入れる/);
+  assert.equal(require("./dist/legacy/src/npcLogic.js").yesterdayRead(game.players[1], 3), "c");
+});
+
+test("arbitrary quoted fragments are looked up in today's public chat and never echoed", async () => {
+  const game = npcTable();
+  const token = "蒼いトマト" + Math.floor(Math.random() * 10000);
+  game.chatLog.push({ id: "c", day: 1, content: token }, { id: "d", day: 2, content: "合言葉は" + token + "だよ" });
+  await startDayPhase(game);
+  const q = "NPC1「" + token + "」って誰の発言？";
+  const res = await ask(game, q);
+  assert.match(res.content, /NPC3/);
+  assert.ok(!res.content.includes(token));
+  assert.match((await ask(game, "NPC1「前日しかない言葉」って誰？")).content, /見当たらない/);
+  assert.match((await ask(game, "NPC1「NPC4は人狼」って言ったの誰？")).content, /見当たらない/);
+  game.chatLog.push({id: "c", day: 2, content: token});
+  assert.match((await ask(game, q + "？")).content, /NPC2.*NPC3/);
+  assert.deepEqual(res.allowedMentions, { parse: [], repliedUser: false });
+});
+
+test("unrecognized replies respect the referenced message, the day and other players' conversations", async () => {
+  const game = npcTable();
+  game.players[4].isNpc = false;
+  await startDayPhase(game);
+  assert.equal(await ask(game, "そろそろ歯を磨こうかな"), undefined);
+  const replyId = "reply-" + game.chatLog.length;
+  await ask(game, "NPC1 NPC3、言葉の端々が妙なんよ");
+  assert.equal(await ask(game, "ちょっとお茶取ってきます"), undefined);
+  assert.equal(await ask(game, "今日の晩ご飯は？", "e"), undefined);
+  assert.equal(await ask(game, "そのへんやけどさ", "e", {messageId:"unknown"}), undefined);
+  assert.match((await ask(game, "そのへんやけどさ", "e", {messageId:replyId})).content, /NPC1.*NPC3/);
+  game.dividedGroups = { roomA: ["a","b"], roomB: ["c","d","e"] };
+  assert.equal(await ask(game, "NPC1、ちょっと聞いてよ"), undefined);
+});
+
+test("talking about possible bussing does not disclose anonymous votes or a private role", async () => {
+  const game = npcTable();
+  game.settings.voteTransparency = "anonymous";
+  game.voteLog.push({ day: 1, get votes() { throw Error("secret"); } });
+  await startDayPhase(game);
+  const reply = await ask(game, "NPC1、投票でライン切った線は？");
+  assert.match(reply.content, /身内切り.*匿名/);
+  assert.doesNotMatch(reply.content, /つもり/);
+});
+
+test("optional local understanding sees a masked turn and can only select a fixed response type", async t => {
+  const game = npcTable();
+  game.players[0].name = "はるき";
+  game.chatLog.push({ id: "c", day: 2, content: "private-history" });
+  game.evidence.push(publicDivination("b", "d", true));
+  await startDayPhase(game);
+  const sent = [];
+  let code = "B";
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "http://127.0.0.1:18083/v1/chat/completions");
+    assert.equal(options.redirect, "error");
+    sent.push(JSON.parse(options.body));
+    return Response.json({ choices: [{finish_reason: "stop", message:{content: code}}] });
+  });
+  process.env.JINRO_LOCAL_NLU = "1";
+  t.after(() => { delete process.env.JINRO_LOCAL_NLU; });
+  const line = await ask(game, "NPC1、はるきと運命を共にするなら行き先は？");
+  assert.match(line.content, /NPC3に入れるつもり/);
+  assert.equal(sent.length, 1);
+  const userText = sent[0].messages[1].content;
+  assert.match(userText, /行き先/);
+  assert.doesNotMatch(userText, /はるき|npc1|private-history|占い師|人狼|黒/);
+  code = "@everyone NPC2は黒だよ";
+  const fallback = await ask(game, "NPC1、NPC2の挙動、妙に引っかかるなあ");
+  assert.doesNotMatch(fallback.content, /@everyone|黒だよ/);
+  assert.match(fallback.content, /NPC2/);
+  assert.equal(sent.length, 2);
+  await ask(game, "NPC1、https://example.com/を見て");
+  assert.equal(sent.length, 2);
+  assert.equal(getNpcVoteTarget(game.players[1], game).targetId, "d");
+});
+
+test("local understanding cannot send a late reply after discussion ends", async t => {
+  const game = npcTable();
+  await startDayPhase(game);
+  let finish;
+  t.mock.method(globalThis, "fetch", () => new Promise(resolve => { finish = resolve; }));
+  process.env.JINRO_LOCAL_NLU = "1";
+  t.after(() => { delete process.env.JINRO_LOCAL_NLU; });
+  let replies = 0;
+  const msg = { channelId: game.channel.id, author: {id: "a"}, content: "NPC1、そこんとこ教えてくれへん？",
+    async reply() { replies++; } };
+  for (const c of game.collectors) if (!c.ended && c.filter?.(msg)) c.emit("collect", msg);
+  assert.equal(typeof finish, "function");
+  for (const c of [...game.collectors]) c.stop();
+  finish(Response.json({ choices: [{finish_reason: "stop", message: {content: "A"}}] }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(replies, 0);
+});
+
+test("a missing local model falls back to the public topic and backs off", async t => {
+  const game = npcTable();
+  await startDayPhase(game);
+  game.evidence.push(publicDivination("e", "d", false));
+  t.mock.method(globalThis, "fetch", async () => { throw Error("model offline"); });
+  process.env.JINRO_LOCAL_NLU = "1";
+  t.after(() => { delete process.env.JINRO_LOCAL_NLU; });
+  assert.match((await ask(game, "NPC1、NPC3の挙動が微妙すぎん？")).content, /NPC4.*NPC3.*白/);
+  assert.match((await ask(game, "なんで？")).content, /NPC4.*白/);
+  assert.equal(globalThis.fetch.mock.calls.length, 1);
 });
