@@ -2,6 +2,7 @@
 import { GameState, Player } from './types';
 import * as Roles from './roles';
 import { getAllGames } from './state';
+import { publicVotes } from './npcKnowledge';
 import { polish, quoteLine } from './commentary';
 
 export function generateGameSummary(players: Player[], winnerTeam: string, tone: string = 'normal'): string {
@@ -16,6 +17,23 @@ export function generateGameSummary(players: Player[], winnerTeam: string, tone:
 export function mvpHighlight(game: GameState, id: string): string {
     const player = game.players.find(p => p.id === id);
     if (!player) return '';
+    const ballots = publicVotes(game);
+    const finals = new Map(ballots.map(v => [v.day, v]));
+    const villageWin = game.winnerTeam === 'villager' && Roles.ROLE_CATALOG[player.role ?? '']?.team === 'villager'
+        && !game.settings.roles.includes('cursed');
+    if (villageWin) {
+        for (const [day, last] of [...finals].reverse()) {
+            if (!last.runoffCandidates) continue;
+            const before = ballots.find(v => v.day === day)?.votes[id];
+            const after = last.votes[id];
+            const target = game.players.find(p => p.id === after);
+            if (!before || !target || target.deathReason !== 'execution' || target.deathDay !== day ||
+                !Roles.isActualWolf(target.role ?? '')) continue;
+            return before === after
+                ? `${day}日目、最初の一票から決選まで人狼を指名。最後まで読みが当たってたね！`
+                : `${day}日目の決選で票を変えて、見事に人狼を追放！ あそこで選び直したのがよかったね。`;
+        }
+    }
     const actions = game.timeline.filter(t => t.type === 'action' && t.from === id);
     const blacks = actions.filter(t => t.detail === 'divine' && t.result === true && Number.isInteger(t.day));
     const black = blacks[0];
@@ -26,8 +44,7 @@ export function mvpHighlight(game: GameState, id: string): string {
         if (distinct > 1) return `${when}に最初の黒を引いて、合計${distinct}人に黒判定！ よくそこを占ったね。`;
         const revealed = game.evidence.some(e => e.visible && e.type === 'divine' && e.from === id &&
             e.target === black.target && e.day === black.day && e.result);
-        const sameVote = game.settings.voteTransparency === 'public' && black.target &&
-            game.voteLog.some(v => v.day === black.day && v.votes[id] === black.target);
+        const sameVote = black.target && finals.get(black.day!)?.votes[id] === black.target;
         if (sameVote) return `${when}に黒を引いて、その日の投票でも同じ相手を指名！ ブレなかったね。`;
         if (revealed) return `${when}の黒出し、あれは大きかった！ 村に手がかりを残したね。`;
         return `${when}に黒を引いた！ あの占い先、よく選んだね。`;
@@ -36,10 +53,10 @@ export function mvpHighlight(game: GameState, id: string): string {
     if (saves.length === 1) return `${saves[0]}日目、襲撃先をぴたりと読んだ！ あの護衛は大きかったね。`;
     if (saves.length > 1) return `${saves.length}回も護衛に成功！ ${saves.at(-1)}日目も襲撃先を読み切ったね。`;
     if (player.role === '純愛者') return '';
-    const hits = new Set(game.settings.voteTransparency === 'public' ? game.voteLog
+    const hits = new Set([...finals.values()]
         .filter(v => game.players.some(p => p.id === v.votes[id] && Roles.isActualWolf(p.role ?? '')))
-        .map(v => v.day) : []);
-    if (hits.size && game.winnerTeam === 'villager' && Roles.ROLE_CATALOG[player.role ?? '']?.team === 'villager' && !game.settings.roles.includes('cursed')) {
+        .map(v => v.day));
+    if (hits.size && villageWin) {
         return hits.size === 1 ? `${[...hits][0]}日目のあの一票、見事に人狼を当ててたね！`
             : `${hits.size}日も人狼に投票してたのか！ よくそこまで見抜いたね。`;
     }

@@ -1,5 +1,6 @@
 // src/npcLogic.ts
 import { GameState, Player } from "./types";
+import { currentDefense } from './npcDebate';
 import { isActualWolf } from "./roles";
 import { ownBlack, publicEvidence, publicVotes } from "./npcKnowledge";
 
@@ -36,10 +37,10 @@ function getTraits(personality: string): Traits {
 }
 
 // 質問で公言した候補はその日の接戦だけで優先する。再戦時はPlayerが作り直される。
-const statedReads = new WeakMap<Player, { day: number; target: string; yesterday?: string }>();
+const statedReads = new WeakMap<Pick<Player, 'id'>, { day: number; target: string; yesterday?: string }>();
 
 // 残すのはチャットで実際に公言した候補。匿名の投票先や質問本文は保存しない。
-export function yesterdayRead(speaker: Player, day: number) {
+export function yesterdayRead(speaker: Pick<Player, 'id'>, day: number) {
     const prior = statedReads.get(speaker);
     if (prior?.day === day - 1) return prior.target;
     if (prior?.day === day) return prior.yesterday;
@@ -310,6 +311,14 @@ export function getNpcVoteTarget(npc: Player, game: GameState): { targetId: stri
                 }
             }
         }
+    }
+
+    // 公開情報に裏付けられた反論だけを、接戦の判断材料にする。
+    const defense = currentDefense(game, npc);
+    if (defense && scores[defense.subject] !== undefined && scores[defense.subject] < 100 &&
+        !confirmedBlacks.has(defense.subject) && !liars.has(defense.subject)) {
+        const weight = defense.kind === 'ballot' ? 18 + 6 * traitVals.logical : 10;
+        scores[defense.subject] -= weight;
     }
 
     // ==========================================

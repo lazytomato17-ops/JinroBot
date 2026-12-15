@@ -24,34 +24,50 @@ function grams(text: string) {
     return keys;
 }
 
-const corpus = (Object.keys(examples) as (keyof typeof examples)[])
-    .flatMap(label => examples[label].map(s => ({ label, keys: grams(s) })));
-const df = new Map<string, number>();
-for (const { keys } of corpus) for (const k of keys) df.set(k, (df.get(k) ?? 0) + 1);
+function train<L extends string>(trainingSet: Record<L, string[]>, threshold: number) {
+    const corpus = (Object.keys(trainingSet) as L[])
+        .flatMap(label => trainingSet[label].map(s => ({ label, keys: grams(s) })));
+    const df = new Map<string, number>();
+    for (const { keys } of corpus) for (const k of keys) df.set(k, (df.get(k) ?? 0) + 1);
 
-function vector(keys: Set<string>) {
-    const features = new Map<string, number>();
-    let square = 0;
-    for (const k of keys) {
-        const weight = (k.length === 1 ? 0.55 : 1) * (1 + Math.log((corpus.length + 1) / (1 + (df.get(k) ?? 0))));
-        features.set(k, weight);
-        square += weight * weight;
+    function vector(keys: Set<string>) {
+        const features = new Map<string, number>();
+        let square = 0;
+        for (const k of keys) {
+            const weight = (k.length === 1 ? 0.55 : 1) * (1 + Math.log((corpus.length + 1) / (1 + (df.get(k) ?? 0))));
+            features.set(k, weight);
+            square += weight * weight;
+        }
+        for (const [k, w] of features) features.set(k, w / Math.sqrt(square));
+        return features;
     }
-    for (const [k, w] of features) features.set(k, w / Math.sqrt(square));
-    return features;
+
+    const training = corpus.map(({ label, keys }) => ({ label, features: vector(keys) }));
+
+    return (question: string): Exclude<L, "ignore"> | undefined => {
+        const query = vector(grams(question));
+        const scores = new Map<L, number>();
+        for (const { label, features } of training) {
+            let score = 0;
+            for (const [key, weight] of features) score += weight * (query.get(key) ?? 0);
+            scores.set(label, Math.max(score, scores.get(label) ?? 0));
+        }
+        const [[best, first], [, second]] = [...scores].sort((a, b) => b[1] - a[1]);
+        if (best === 'ignore' || first < threshold || first - second < 0.08) return;
+        return best as Exclude<L, "ignore">;
+    };
 }
 
-const training = corpus.map(({ label, keys }) => ({ label, features: vector(keys) }));
+export const classifyQuestion = train(examples, 0.36);
 
-export function classifyQuestion(question: string): Intent | undefined {
-    const query = vector(grams(question));
-    const scores = new Map<keyof typeof examples, number>();
-    for (const { label, features } of training) {
-        let score = 0;
-        for (const [key, weight] of features) score += weight * (query.get(key) ?? 0);
-        scores.set(label, Math.max(score, scores.get(label) ?? 0));
-    }
-    const [[best, first], [, second]] = [...scores].sort((a, b) => b[1] - a[1]);
-    if (best === 'ignore' || first < 0.36 || first - second < 0.08) return;
-    return best;
-}
+// 反証の言い換えは通常の質問と別に判定する。照合する事実がなければ説得は成立しない。
+export const classifyArgument = train({
+    ballot: ['昨日狼に票入れてたよ', '黒に投票してたやん', '人狼吊りに行ってたよね', '昨日狼吊ってるじゃん',
+        '昨日の黒に入れとったで', '黒に票を投じてたよね', '昨日おおかみにいれてた', '狼に投票してなかったっけ'],
+    white: ['占いから白もらってる', 'そこ白出てなかったっけ', '白判定出てたやん', '占われて白やったで',
+        '白を引かれてるよ', '昨日白って言われてたよ', 'シロもらってるじゃん'],
+    spoke: ['もう喋ってたぞ', 'さっきちゃんと意見言ってたよ', '発言してたじゃん', 'さっき答えてたで',
+        '意見出してたやん', 'さっき話してなかったっけ', '一応しゃべってたよ', 'ちゃんと反論したよね'],
+    ignore: ['黒に入れるつもり', '誰に入れた', '昨日は誰に投票した', '誰が白い', '今日の占い結果は',
+        'なんでそう思った', 'そいつ人狼だろ', 'どうして変えた', '白だと思う', 'ちょっと話して', '何の話', '意見聞かせて'],
+}, 0.47);

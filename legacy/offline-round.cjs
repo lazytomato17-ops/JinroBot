@@ -714,3 +714,172 @@ test("a direct question about changing votes refers to the addressee", async () 
   assert.match((await ask(game, "NPC3 昨日票を変えた？")).content, /自分.*最初A.*決選.*NPC4/);
   assert.match((await ask(game, "なんで？")).content, /A.*決選に残らなかった/);
 });
+
+function debateTable() {
+  const game = npcTable();
+  game.settings.voteTransparency = "public";
+  game.voteLog = [
+    { day: 1, votes: { a: "e", b: "c", c: "e", d: "c", e: "a" } },
+    { day: 1, votes: { a: "e", b: "c", c: "e", d: "e", e: "c" }, runoffCandidates: ["c", "e"] },
+  ];
+  Object.assign(game.players[4], { role: "人狼", alive: false, deathDay: 1, deathReason: "execution" });
+  game.evidence = [{ type: "medium_co", day: 2, from: "a", target: "e", result: true, visible: true }];
+  game.chatLog.push({ id: "c", name: "🤖NPC2", day: 2, content: "今日はどうする？" });
+  return game;
+}
+
+test("the second speaker remembers their own response to a challenge", async t => {
+  t.mock.method(Math, "random", () => 0.26);
+  const game = debateTable();
+  await startDayPhase(game);
+  const reply = await ask(game, "NPC1 誰が怪しい？");
+  assert.match(reply.content, /NPC3.*票を変えた.*\n.*NPC3/);
+  assert.match((await ask(game, "NPC3はなんで変えたの？")).content, /NPC2.*NPC4.*決選/);
+  assert.match((await ask(game, "NPC1はなんで？")).content, /NPC2も決選/);
+  assert.match((await ask(game, "NPC3、なんで昨日票を変えた？")).content, /NPC2.*NPC4.*決選/);
+});
+
+test("a verified counterargument changes a close vote and can be followed up immediately", async t => {
+  t.mock.method(Math, "random", () => 0.26);
+  const game = debateTable();
+  const npc = game.players[1];
+  await startDayPhase(game);
+  assert.match((await ask(game, "NPC1 誰が怪しい？")).content, /NPC3/);
+  assert.match((await ask(game, "誰に入れる？")).content, /NPC3/);
+  assert.equal(getNpcVoteTarget(npc, game).targetId, "d");
+  const reply = await ask(game, "でもNPC3って昨日、人狼に投票してなかった？");
+  assert.match(reply.content, /NPC1.*霊能.*NPC4.*NPC3.*外す.*NPC2/);
+  assert.match((await ask(game, "なんで？")).content, /身内切り/);
+  assert.match((await ask(game, "誰に入れる？")).content, /NPC2/);
+  assert.equal(getNpcVoteTarget(npc, game).targetId, "c");
+  const { currentDefense } = require("./dist/legacy/src/npcDebate.js");
+  assert.equal(currentDefense(game, npc).subject, "d");
+  assert.equal(currentDefense(game, game.players[2]), undefined);
+  assert.equal(await ask(game, "NPC1 NPC3って人狼に入れたよね？"), undefined);
+  game.evidence.push(publicDivination("b", "d", true));
+  assert.equal(currentDefense(game, npc), undefined);
+  assert.equal(getNpcVoteTarget(npc, game).targetId, "d");
+  assert.match((await ask(game, "NPC1 誰に入れる？")).content, /NPC3/);
+  game.evidence.pop();
+  game.dayCount++;
+  assert.equal(currentDefense(game, npc), undefined);
+});
+
+test("claims about wolves need matching, visible, uncontested results and a public vote", async t => {
+  t.mock.method(Math, "random", () => 0.26);
+  const { currentDefense } = require("./dist/legacy/src/npcDebate.js");
+  for (const mode of ["anonymous", "forced", "unreported", "split", "self"]) {
+    const game = debateTable();
+    const npc = game.players[1];
+    if (mode === "anonymous") game.settings.voteTransparency = "anonymous";
+    if (mode === "forced" || mode === "anonymous") {
+      game.voteLog = [{day: 1, hidden: mode === "forced", get votes() { throw Error("secret vote"); }}];
+    }
+    if (mode === "unreported") game.evidence[0].visible = false;
+    if (mode === "split") game.evidence.push(publicDivination("c", "e", false, 1));
+    if (mode === "self") game.evidence[0].from = "d";
+    await startDayPhase(game);
+    const reply = await ask(game, "NPC1、NPC3は昨日狼に入れてない？");
+    assert.match(reply.content, /匿名|公開記録|聞いてない|白も出てる|自分の判定/);
+    assert.equal(currentDefense(game, npc), undefined);
+    resetGame(game.channel.id, true);
+  }
+});
+
+test("a newly announced white can be pointed out but a fabricated white cannot", async t => {
+  t.mock.method(Math, "random", () => 0.26);
+  const game = debateTable();
+  await startDayPhase(game);
+  await ask(game, "NPC1 誰が怪しい？");
+  assert.match((await ask(game, "でもNPC3って白出てたよ")).content, /白を出した人はまだ/);
+  game.evidence.push(publicDivination("a", "d", false));
+  assert.match((await ask(game, "NPC1、NPC3は白もらってたよ")).content, /白を出してる.*外す/);
+  assert.match((await ask(game, "NPC1、NPC3はどう？")).content, /候補から外した/);
+});
+
+test("two candidates are compared in either order without making up evidence", async () => {
+  const game = npcTable();
+  game.evidence.push(publicDivination("b", "d", true));
+  await startDayPhase(game);
+  for (const question of ["NPC1、NPC3とNPC4どっちが怪しい？", "NPC4かNPC3、どちら？"]) {
+    assert.match((await ask(game, question)).content, /NPC3と.*NPC4なら.*NPC3.*黒/);
+  }
+  assert.match((await ask(game, "なんで？")).content, /NPC3.*黒/);
+  assert.match((await ask(game, "NPC1、NPC2とNPC4だとどっち？")).content, /NPC2と.*NPC4.*同じくらい/);
+});
+
+test("automatic speech uses the public debate, including the second speaker, without role access", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 200000 });
+  t.mock.method(Math, "random", () => 0.15);
+  const game = debateTable();
+  game.settings.gayaMode = true;
+  await startDayPhase(game);
+  for (const p of game.players) {
+    Object.defineProperty(p, "role", { get() { throw Error("private role used in public speech"); } });
+  }
+  const { TIMING } = require("./dist/legacy/src/gameConfig.js");
+  const before = game.channel.posts.length;
+  t.mock.timers.tick(TIMING.seerAnnounceDelay + 9000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(game.channel.posts.length, before + 1);
+  const post = game.channel.posts.at(-1).payload;
+  assert.match(post.content, /NPC1.*\n「.*NPC3.*票を変えた.*」\n.*NPC3.*\n「.*決選/);
+  assert.deepEqual(post.allowedMentions, { parse: [] });
+  assert.match((await ask(game, "NPC3、なんで変えた？")).content, /NPC2.*NPC4/);
+  assert.match((await ask(game, "NPC1、誰に入れる？")).content, /NPC3/);
+  const { yesterdayRead } = require("./dist/legacy/src/npcLogic.js");
+  assert.equal(yesterdayRead(game.players[1], 3), "d");
+  game.dividedGroups = { roomA: ["a", "b"], roomB: ["c", "d"] };
+  t.mock.timers.tick(30000);
+  assert.equal(game.channel.posts.length, before + 1);
+  for (const c of [...game.collectors]) c.stop();
+  assert.equal(game.gayaInterval, null);
+});
+
+test("the MVP can recall a public runoff but never credits forced or anonymous votes", () => {
+  const { mvpHighlight } = require("./dist/legacy/src/aiUtils.js");
+  const game = debateTable();
+  game.winnerTeam = "villager";
+  assert.match(mvpHighlight(game, "d"), /1日目.*決選で票を変えて/);
+  assert.match(mvpHighlight(game, "a"), /最初の一票から決選/);
+  game.settings.voteTransparency = "anonymous";
+  assert.doesNotMatch(mvpHighlight(game, "d"), /票|決選/);
+  game.settings.voteTransparency = "public";
+  game.voteLog.forEach(v => { v.hidden = true; });
+  assert.doesNotMatch(mvpHighlight(game, "d"), /票|決選/);
+});
+
+test("the debate classifier recognizes paraphrases without treating unrelated chat as evidence", () => {
+  const { argumentIn } = require("./dist/legacy/src/npcDebate.js");
+  assert.equal(argumentIn("そいつ昨日狼吊ってるじゃん"), "ballot");
+  assert.equal(argumentIn("昨日白って言われてたやん"), "white");
+  assert.equal(argumentIn("意見出してたやん"), "spoke");
+  for (const s of ["今日は黒に入れる", "誰が白？", "何の話？", "昨日の投票先は？", "今日の晩ご飯は？"]) {
+    assert.equal(argumentIn(s), undefined, s);
+  }
+});
+
+test("a named vote target must match the actual public ballot, even if the target is dead", async t => {
+  t.mock.method(Math, "random", () => 0.26);
+  const game = debateTable();
+  await startDayPhase(game);
+  await ask(game, "NPC1 誰が怪しい？");
+  assert.match((await ask(game, "NPC1、NPC3は昨日NPC2に投票してたよ")).content, /NPC2じゃなくて.*NPC4/);
+  assert.equal(getNpcVoteTarget(game.players[1], game).targetId, "d");
+  assert.match((await ask(game, "NPC1、NPC3は昨日NPC4に投票してたよ")).content, /霊能.*外す/);
+  assert.equal(getNpcVoteTarget(game.players[1], game).targetId, "c");
+  assert.match((await ask(game, "NPC1、昨日NPC4に入れた？")).content, /最後の投票は.*NPC2に入れた/);
+});
+
+test("a challenge to a quiet read needs a public contribution and stays local to the day", async t => {
+  t.mock.method(Math, "random", () => 0);
+  const game = npcTable();
+  game.chatLog.push({ id: "a", name: "A", day: 2, content: "今はNPC4を疑ってる" });
+  await startDayPhase(game);
+  const reply = await ask(game, "NPC1 誰が怪しい？");
+  assert.match(reply.content, /NPC2.*意見.*\n.*NPC2.*考えてた/);
+  assert.match((await ask(game, "でもNPC2はさっき話してたよ")).content, /話してたね.*外す/);
+  assert.notEqual(discuss(game, game.players[1]).target?.id, "c");
+  game.dayCount++;
+  assert.equal(require("./dist/legacy/src/npcDebate.js").currentDefense(game, game.players[1]), undefined);
+});
