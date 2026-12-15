@@ -692,14 +692,17 @@ export async function startVotingPhase(game: GameState) {
 
     const activeCollectors: any[] = [];
     game.players.filter((p: Player) => p.isNpc && p.alive).forEach((npc: any) => {
-        if (game.isRevote) {
-            const options = [...validTargets].filter(id => id !== npc.id);
-            if (options.length) votes[npc.id] = options[Math.floor(Math.random() * options.length)];
-            return;
-        }
         const voteInfo = NPC.getNpcVoteTarget(npc, game);
         const targetId = typeof voteInfo === 'string' ? voteInfo : voteInfo.targetId;
-        votes[npc.id] = validTargets.has(targetId) && targetId !== npc.id ? targetId : 'skip';
+        if (validTargets.has(targetId) && targetId !== npc.id) {
+            votes[npc.id] = targetId;
+        } else if (allowSkip) {
+            votes[npc.id] = 'skip';
+        } else {
+            // 決選で仲間しか残らず、棄権も選べない場合。
+            const options = [...validTargets].filter(id => id !== npc.id);
+            if (options.length) votes[npc.id] = options[Math.floor(Math.random() * options.length)];
+        }
 
         // ==========================================
         // ★ NPC独裁者の能力発動ロジック（性格・確率対応）
@@ -879,7 +882,12 @@ async function tallyVotes(game: GameState, votes: Record<string, string>) {
     if (!game.voteLog) game.voteLog = [];
     if (!game.timeline) game.timeline = []; 
 
-    game.voteLog.push({ day: game.dayCount, votes: { ...votes } });
+    game.voteLog.push({
+        day: game.dayCount,
+        votes: { ...votes },
+        hidden: !!game.dictatorTarget || game.settings.voteTransparency !== 'public',
+        runoffCandidates: game.isRevote ? game.revoteCandidates?.slice() : undefined,
+    });
     game.timeline.push({ type: 'vote', day: game.dayCount, data: { ...votes } });
 
     Object.entries(votes).forEach(([voterId, targetId]) => {

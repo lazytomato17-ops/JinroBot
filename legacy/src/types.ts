@@ -110,7 +110,12 @@ export interface GameState {
     dayCount: number;
     history: string[];
     chatLog: { id: string; name: string; content: string; day: number }[];
-    voteLog: { day: number; votes: Record<string, string> }[];
+    voteLog: {
+        day: number;
+        votes: Record<string, string>;
+        hidden?: boolean;
+        runoffCandidates?: string[];
+    }[];
     timeline: TimelineEvent[];
     timelineFinalized?: boolean;
     actions: GameAction[];
