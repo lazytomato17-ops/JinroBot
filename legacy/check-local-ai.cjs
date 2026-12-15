@@ -65,6 +65,7 @@ async function check() {
   }
   console.log("文意の一致", correct + "/" + questions.length, "言い換えの採用", changed + "/" + cases.length);
   await conversation();
+  if (process.env.CI) await require("./evaluate-npc.cjs").evaluateReplies(withTable);
   if (process.env.CI && (scores.original.correct < 18 || scores.original.wrong > 2 || scores.original.interruptions > 1))
     throw new Error("比較用の質問で誤認識が増えました。");
   if (correct < 8 || !changed)
@@ -88,9 +89,8 @@ module.exports = { check };
 if (require.main === module) check().catch(error => { console.error(error.message); process.exitCode = 1; });
 
 // Exercise the real daytime message handler without logging into Discord.
-async function conversation() {
+async function withTable(run) {
   const { EventEmitter } = require("node:events");
-  const assert = require("node:assert/strict");
   const { initGame, games } = require("./dist/legacy/src/state.js");
   const { observeDayPost } = require("./dist/legacy/src/npcDiscussion.js");
   const { MSG, fill } = require("./dist/legacy/src/gameConfig.js");
@@ -101,30 +101,36 @@ async function conversation() {
   game.dayCount = 2;
   game.players = ["guest", "one", "two", "three"].map((id, i) =>
     ({ id, alive: true, isNpc: i !== 0, name: i ? "🤖NPC" + i : "テスト参加者" }));
-  game.evidence.push({ type: "divine", visible: true, from: "one", target: "three", day: 2, result: true });
+  game.evidence.push({ type: "divine", visible: true, from: "one", target: "three", day: 2, result: true },
+    { type: "divine", visible: true, from: "one", target: "two", day: 1, result: false });
   observeDayPost(channel, fill(MSG.day.morningAnnounce, { day: 2, alive: 4, duration: game.settings.discussionTime }));
-  async function ask(content) {
-    const reply = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("返事がありません　" + content)), 6000);
-      collector.emit("collect", { content, channelId: channel.id, author: { id: "guest" },
-        async reply(payload) {
-          clearTimeout(timeout);
-          setImmediate(() => resolve(payload.content));
-          return { id: String(game.chatLog.length) };
-        },
-      });
-    });
-    console.log("会話", content, "→", reply);
+  async function send(content) {
+    let reply;
+    const message = { content, channelId: channel.id, author: { id: "guest" },
+      async reply(payload) { reply = payload.content; return { id: String(game.chatLog.length) }; } };
+    for (const listener of collector.listeners("collect")) await listener(message);
     return reply;
   }
   try {
-    assert.match(await ask("NPC1、一票を託すならどこにするん"), /NPC1.*「.*NPC3.*」/);
-    assert.match(await ask("その結論に至った経緯って？"), /NPC1.*「.*占って黒.*」/);
-    assert.match(await ask("NPC1、今日は誰に入れる？理由もお願い"), /NPC1.*NPC3.*占って黒/);
-    assert.match(await ask("NPC1、NPC2じゃなくてNPC3のことどう見てる？"), /NPC1.*NPC3.*黒/);
+    return await run(send);
   } finally {
     collector.ended = true;
     collector.emit("end");
     games.delete(channel.id);
   }
+}
+
+async function conversation() {
+  const assert = require("node:assert/strict");
+  await withTable(async send => {
+    async function ask(text) {
+      const line = await send(text);
+      console.log("会話", text, "→", line);
+      return line;
+    }
+    assert.match(await ask("NPC1、一票を託すならどこにするん"), /NPC1.*「.*NPC3.*」/);
+    assert.match(await ask("その結論に至った経緯って？"), /NPC1.*「.*占って黒.*」/);
+    assert.match(await ask("NPC1、今日は誰に入れる？理由もお願い"), /NPC1.*NPC3.*占って黒/);
+    assert.match(await ask("NPC1、NPC2じゃなくてNPC3のことどう見てる？"), /NPC1.*NPC3.*黒/);
+  });
 }

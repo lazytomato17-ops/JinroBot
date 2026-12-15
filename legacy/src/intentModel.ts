@@ -24,7 +24,7 @@ function grams(text: string) {
     return keys;
 }
 
-function train<L extends string>(trainingSet: Record<L, string[]>, threshold: number) {
+export function train<L extends string>(trainingSet: Record<L, string[]>, threshold: number) {
     const corpus = (Object.keys(trainingSet) as L[])
         .flatMap(label => trainingSet[label].map(s => ({ label, keys: grams(s) })));
     const df = new Map<string, number>();

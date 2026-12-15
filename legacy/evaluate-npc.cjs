@@ -78,3 +78,45 @@ async function evaluate(interpret) {
   return { original, fresh };
 }
 module.exports = { evaluate };
+
+// Test the observed reply, including routing and previous turns, independently of stylistic rewrites.
+async function evaluateReplies(withTable) {
+  const checks = {
+    vote: /NPC3に入れるつもり/,
+    suspect: /NPC3。占ったら黒/,
+    trust: /NPC2.*白/,
+    why: /占って黒が出たから/,
+    other: /NPC3を外すなら/,
+    pushback: /NPC3.*違う見方/,
+    outlook: /今は4人/,
+    opinion: /NPC2.*白.*外してる/,
+  };
+  const saved = process.env.JINRO_LOCAL_LLM;
+  delete process.env.JINRO_LOCAL_LLM;
+  let correct = 0, total = 0, interruptions = 0;
+  try {
+    for (const group of [evaluation, reserve]) {
+      for (const [intent, lines] of Object.entries(group)) {
+        for (const line of lines) await withTable(async send => {
+          const followUp = ["why", "pushback", "other", "ignore"].includes(intent);
+          if (followUp) await send("NPC1、誰に投票する？");
+          const content = (followUp ? "" : "NPC1、") + line.replace("参加者", "NPC2");
+          const reply = await send(content);
+          if (intent === "ignore") {
+            if (!reply) return;
+            interruptions++;
+          } else {
+            total++;
+            if (reply?.includes("NPC1") && checks[intent].test(reply)) { correct++; return; }
+          }
+          console.log("会話 不一致", intent, content, "→", reply?.split("\n")[0] ?? "返事なし");
+        });
+      }
+    }
+    console.log("会話 一致", correct + "/" + total, "雑談への割り込み", interruptions);
+    return { correct, total, interruptions };
+  } finally {
+    if (saved !== undefined) process.env.JINRO_LOCAL_LLM = saved;
+  }
+}
+module.exports.evaluateReplies = evaluateReplies;
