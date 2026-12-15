@@ -18,7 +18,7 @@ function composition(kind: Kind, draft: string): Composition {
     }
     const vote = draft.match(/^今のところ(【[A-O]】に)入れるつもり。$/);
     if (vote) return { task: '自分が投票する予定の相手を答えて。', input: draft,
-        shape: { starts: [vote[1], '今は' + vote[1], '今日は' + vote[1]], end: '。' } };
+        shape: { starts: [vote[1] + '入れる', '今は' + vote[1] + '入れる', '今日は' + vote[1] + 'しようと'], end: '。' } };
     const parts = draft.match(/^(.+?[。！？])\s*(.+)$/);
     if (parts && /[？?]/.test(draft)) {
         const question = /[？?]$/.test(parts[2]);
@@ -56,11 +56,11 @@ export async function polish(kind: Kind, draft: string, voice = '', remainingMs 
     const result = await localChat(prompt, input, limit, shape);
     if (!result) return draft;
     const phrase = result.replace(/^「([^「」]+)」[。]?$/, '$1').trim();
-    if (lead && kind === 'npc' && phrase === input) return draft;
+    if (lead && kind === 'npc' && phrase.replace(/[\s。？！?!]/g, '') === input.replace(/[\s。？！?!]/g, '')) return draft;
     if (lead && (!phrase || lead.includes(phrase) || phrase.includes(lead)
         || /数字|事実|そのまま|繰り返|裏付け|友達|説明|最近|裏切|勝ち|負け|逆転|仲間|チーム|おかげで|全員|みんな|完璧|神|天才|最強|さらなる|素晴らしいです/.test(phrase))) return draft;
     if (kind === 'mvp' && /票|黒|白|占|人狼|襲撃|護衛|村人|投票|霊能|騎士|勝利|敗北|役職|[0-9０-９]/.test(phrase)) return draft;
-    const text = lead ? lead + ' ' + phrase : phrase;
+    const text = lead ? lead + (kind === 'npc' ? '' : ' ') + phrase : phrase;
     if (!text || text.length < 9 || text.length > Math.min(85, draft.length + (kind === 'mvp' ? 18 : 10)) || /[\r\n@<>`*_#「」]|https?:|NPC|MVP|運命|闇を|神業|伝説|覚醒|確定|絶対|無能|バカ|馬鹿/i.test(text)
         || /数字と事実|言葉遣い|指示通り|(.{3,})\1|戦略|戦術|昼の話|プレー|セリフ|台詞|校正|言い換え|ておいて|なさい|黒の手|すべき|ましょう|と良い|といいよ|ください|はずだ|おすすめ/.test(text)
         || (draft.includes('入れるつもり') &&

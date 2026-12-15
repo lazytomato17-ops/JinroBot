@@ -1028,7 +1028,7 @@ test("generation skips busy requests, backs off on failure and recovers", async 
   const { polish } = require("./dist/legacy/src/commentary.js");
   const draft = "今のところ【A】に入れるつもり。";
   const changed = "今は【A】にしようと思ってる。";
-  let now = Date.now();
+  let now = Date.now() - 60000;
   t.mock.method(Date, "now", () => now);
   let fail;
   t.mock.method(globalThis, "fetch", async () => {
@@ -1099,4 +1099,40 @@ test("uncertain semantic alternatives do not trigger a vote or hijack a named to
   assert.equal(require("./dist/legacy/src/npcLogic.js").yesterdayRead(game.players[1], 3), undefined);
   assert.match((await ask(game, "後ろのほう")).content, /NPC3に入れる/);
   assert.match((await ask(game, "NPC1、NPC3の立ち回りが妙やわ")).content, /NPC3.*黒/);
+});
+
+test("both sides of a clarification use public results without exposing a hidden one", async () => {
+  const game = npcTable();
+  game.evidence.push(publicDivination("b", "d", true), publicDivination("b", "c", false),
+    { ...publicDivination("e", "c", true), visible: false });
+  await startDayPhase(game);
+  assert.match((await ask(game, "NPC1、ぶっちゃけそこんとこさ")).content, /それとも/);
+  const reply = await ask(game, "どっちも！");
+  assert.match(reply.content, /NPC1.*NPC3.*黒.*NPC2.*白/);
+  assert.doesNotMatch(reply.content, /NPC4/);
+  assert.equal(reply.content.split("\n").length, 1);
+});
+
+test("without AI, a side conversation after a vote is not an implicit question", async () => {
+  const game = npcTable();
+  game.evidence.push(publicDivination("b", "d", true));
+  await startDayPhase(game);
+  await ask(game, "NPC1 誰に投票する？");
+  for (const text of ["水取ってくる", "充電切れそう", "明日学校だるい"]) assert.equal(await ask(game, text), undefined);
+  assert.match((await ask(game, "どうして？")).content, /NPC1.*黒/);
+});
+
+test("an AI reaction cannot overwrite or embellish a recorded play", async t => {
+  const { polish } = require("./dist/legacy/src/commentary.js");
+  const draft = "2回も護衛に成功！ 3日目も襲撃先を読み切ったね。";
+  process.env.JINRO_LOCAL_LLM = "1";
+  t.after(() => { delete process.env.JINRO_LOCAL_LLM; });
+  let candidate = "その読み、さすがだね！";
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    choices: [{ finish_reason: "stop", message: { content: candidate } }],
+  }));
+  assert.equal(await polish("mvp", draft), draft + " " + candidate);
+  for (candidate of ["3回も守った！", "逆転勝利だね！", "敵を倒したのは占い師！", "@here おめでとう！", "あそこでの戦略が最高だね！"]) {
+    assert.equal(await polish("mvp", draft), draft);
+  }
 });

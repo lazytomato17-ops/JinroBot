@@ -29,7 +29,8 @@ export type SemanticIntent = Exclude<keyof typeof samples, 'ignore'>;
 type Intent = keyof typeof samples;
 export type Understanding = { intent: Intent } | { alternatives: [SemanticIntent, SemanticIntent] };
 // AIが停止したときも同じ例文を利用する。文字の一致が弱い場合は断定しない。
-export const matchLocally = train(samples, 0.32);
+const local = train(samples, 0.32, true);
+export const matchLocally = (q: string) => local(q.replace(/マーク/g, '警戒').replace(/賛同/g, '同意'));
 const examples = (Object.keys(samples) as Intent[]).flatMap(intent => samples[intent].map(text => ({ intent, text })));
 let vectors: number[][] | undefined;
 let busy = false;
@@ -54,7 +55,7 @@ async function embed(input: string[], signal: AbortSignal) {
 }
 
 // 言い回し一つへの偶然の一致より、同じ意味の別の例も近いかを重視する。
-function nearest(query: number[], reference: number[][], hasTopic: boolean): Understanding | undefined {
+function nearest(query: number[], reference: number[][], hasTopic: boolean, question: string): Understanding | undefined {
     const matches = new Map<Intent, number[]>();
     examples.forEach(({ intent }, i) => {
         const cosine = query.reduce((sum, x, j) => sum + x * reference[i][j], 0);
@@ -71,6 +72,8 @@ function nearest(query: number[], reference: number[][], hasTopic: boolean): Und
     if (first.intent === 'ignore') return first.score - second.score > 0.006 ? { intent: 'ignore' } : undefined;
     if (first.score - second.score < 0.006) {
         if (second.intent === 'ignore' || first.best < 0.845) return;
+        const localIntent = matchLocally(question);
+        if (localIntent === first.intent || localIntent === second.intent) return { intent: localIntent };
         return { alternatives: [first.intent, second.intent] };
     }
     return { intent: first.intent };
@@ -90,10 +93,10 @@ export async function understandTurn(text: string, names: string[], hasTopic: bo
         if (!vectors) {
             const [query, ...reference] = await embed([question, ...examples.map(e => e.text)], signal);
             vectors = reference;
-            return nearest(query, vectors, hasTopic);
+            return nearest(query, vectors, hasTopic, question);
         }
         const [query] = await embed([question], signal);
-        return nearest(query, vectors, hasTopic);
+        return nearest(query, vectors, hasTopic, question);
     } catch {
         retryAfter = Date.now() + 30000;
         console.warn('[E5] 文意判定を30秒間休止します。');

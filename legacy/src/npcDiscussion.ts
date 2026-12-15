@@ -201,11 +201,18 @@ function turnIntent(q: string, addressed: boolean, subject: Player | undefined, 
     if (addressed && !subject && (!q || kind === 'invite' || /聞いて(?:も)?(?:いい|ええ)/.test(q))) return 'invite';
     if (addressed && /身内切|ライン切|仲間に(?:入れ|投票)|狼同士/.test(q)) return 'sacrifice';
     if (addressed && /一貫|ブレてない|ぶれてない|ずっと同じ/.test(q)) return 'consistent';
+    // 仮定で候補を外す質問は、投票宣言や占い結果の申告として扱わない。
+    if (addressed && followUp && /(?:白|村人|無実|違う|狼じゃない|間違い).*(?:たら|なら|仮定|場合|として)/.test(q) &&
+        /次|別|代わり|ほか|他|誰|だれ/.test(q)) return 'other';
     if (addressed && (kind === 'other' || /保留に|その次|[二2]番|次点|以外|ほかには|他には|除い|抜きで/.test(q))) return 'other';
     if (addressed && subject && /の色|評価|どんな感じ|どんなかんじ/.test(q)) return 'opinion';
     if (addressed && !subject && (kind === 'reserve' || /残したい|残すなら|吊りたくな/.test(q))) return 'trust';
     if (addressed && !subject && /詰[みむん]|村の状況|あと何人|残り何人|(?:生存|生き|残っ).*(?:何人|何名)/.test(q)) return 'outlook';
     if (addressed && !subject && /どこ(?:行|い)く|どこ(?:行|い)こ|どこにする/.test(q)) return 'vote';
+    if (addressed && !subject && followUp) {
+        if (/(?:同意|納得|賛成|賛同|支持|共感)(?:は|に|し|でき)*(?:かね|ない|んわ|ません|づら)/.test(q)) return 'pushback';
+        if (/(?:わけ|訳|決定打|きっかけ|経緯|判断材料|判断基準|着眼点)(?:が|を|も|って|は|や|だ|教|聞|知|[?]|$)|何を(?:もと|元|基)に/.test(q)) return 'why';
+    }
     if (addressed && (kind === 'pushback' || /納得|違うと思|違くな|無理がある|決めつけ/.test(q))) return 'pushback';
     if (addressed && /自分で決め|自分の考え|お前の意見|君の意見/.test(q)) return 'suspect';
     const known = intentOf(q, addressed, !!subject);
@@ -587,7 +594,10 @@ class Conversation {
         const evidenceSubject = subject ?? (context && (!direct || direct === context.npc)
             ? this.seats.find(p => p === topic) : undefined);
         const confirmVote = namedBallot && !ballotPoint && !kind && direct;
-        const choice = followUp && !subject && !quote ? selectTopic(q, context?.read.choices) : undefined;
+        const both = followUp && !subject && !quote && context?.read.choices &&
+            /^(?:どっちも|両方|両方とも|ふたつとも|二つとも|どちらも)(?:で|お願い|聞きたい|教えて)?[!。?]*$/.test(q) &&
+            context.read.choices.includes('trust') && context.read.choices.includes('suspect');
+        const choice = both ? 'suspect' : followUp && !subject && !quote ? selectTopic(q, context?.read.choices) : undefined;
         const compound = (explicit || followUp) && !subject && !choice && !quote ? compoundQuestion(q) : undefined;
         const initial = quote && (explicit || solo && followUp) ? 'remark'
             : choice ? choice
@@ -658,14 +668,16 @@ class Conversation {
             const plan = intent === 'vote' && read.target;
             const description = intent === 'change' || intent === 'argument' ? read.comparison ?? read.text : read.text;
             const answer = plan ? `今のところ${this.label(plan)}に入れるつもり。` : description;
-            const text = compound && read.why && !answer.includes(read.why) ? answer + ' ' + read.why : answer;
+            const extra = both ? this.answerFor('trust', npc).text
+                : compound && read.why && !answer.includes(read.why) ? read.why : '';
+            const text = extra ? answer + ' ' + extra : answer;
             // 重複防止用のキーとは独立に、参照した公開情報と反証は原文のまま残す。
-            const keepFacts = compound || read.choices || !['invite', 'greet', 'vote', 'suspect', 'why', 'defend', 'opinion', 'trust'].includes(intent)
+            const keepFacts = both || compound || read.choices || !['invite', 'greet', 'vote', 'suspect', 'why', 'defend', 'opinion', 'trust'].includes(intent)
                 || /決選|票を変え|匿名|昨日|候補から外/.test(text);
             const draft = keepFacts ? text :
                 await polish('npc', text, voice === 'polite' ? '丁寧な口調。' : '友達と話す口調。', now + 4000 - Date.now());
             if (round.ended || active.get(game) !== round || game.dividedGroups || game.winnerTeam || !npc.alive || !asker.alive) return;
-            lines = this.linesFor(npc, read, draft, intent === 'suspect' && !compound);
+            lines = this.linesFor(npc, read, draft, intent === 'suspect' && !compound && !both);
             for (const line of lines) this.pending.add(line.speaker.id);
             const reply = await message.reply({
                 content: lines.map(l => `**${display(l.speaker)}**　${quoteLine(l.text)}`).join('\n'),

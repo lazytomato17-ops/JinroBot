@@ -53,6 +53,19 @@ const reserve = {
   ]
 };
 
+// Separate check kept out of the development score and thresholds.
+const preview = {
+  suspect: ["誰の話が一番あやしく聞こえた？", "絶対に油断できんのって誰やろ"],
+  vote: ["もし投票時間が残り5秒なら誰を選ぶ？", "今夜を迎える前に退場させるならどの人？"],
+  trust: ["今のところ一番村側に見えるのは？", "誰なら安心して任せられんのかな"],
+  why: ["その予想の裏付けってある？", "どの辺でそう判断したのか聞かせてほしい"],
+  other: ["一番疑ってるやつは置いといて他の人は？", "次点で引っかかる人も一人挙げてほしい"],
+  pushback: ["うーん、その話は受け入れがたいな", "さすがにそれで決めるのは早計では？"],
+  outlook: ["今って何人で話してるんだっけ", "生存人数を確認したいんだけど"],
+  opinion: ["参加者のことは今どう見えてる？", "参加者の発言ってどんな印象を受けた？"],
+  ignore: ["お風呂上がった", "こっち雨降ってきた", "今イヤホン探してる", "電池あと1パーだわ"],
+};
+
 async function measure(interpret, cases, label) {
   let correct = 0, abstained = 0, wrong = 0, interruptions = 0;
   for (const [expected, lines] of Object.entries(cases)) {
@@ -80,7 +93,7 @@ async function evaluate(interpret) {
 module.exports = { evaluate };
 
 // Test the observed reply, including routing and previous turns, independently of stylistic rewrites.
-async function evaluateReplies(withTable) {
+async function evaluateReplies(withTable, groups = [evaluation, reserve], label = "比較用") {
   const checks = {
     vote: /NPC3に入れるつもり/,
     suspect: /NPC3。占ったら黒/,
@@ -95,7 +108,7 @@ async function evaluateReplies(withTable) {
   delete process.env.JINRO_LOCAL_LLM;
   let correct = 0, total = 0, interruptions = 0;
   try {
-    for (const group of [evaluation, reserve]) {
+    for (const group of groups) {
       for (const [intent, lines] of Object.entries(group)) {
         for (const line of lines) await withTable(async send => {
           const followUp = ["why", "pushback", "other", "ignore"].includes(intent);
@@ -109,14 +122,15 @@ async function evaluateReplies(withTable) {
             total++;
             if (reply?.includes("NPC1") && checks[intent].test(reply)) { correct++; return; }
           }
-          console.log("会話 不一致", intent, content, "→", reply?.split("\n")[0] ?? "返事なし");
+          console.log("会話 不一致", label, intent, content, "→", reply?.split("\n")[0] ?? "返事なし");
         });
       }
     }
-    console.log("会話 一致", correct + "/" + total, "雑談への割り込み", interruptions);
+    console.log("会話 一致", label, correct + "/" + total, "雑談への割り込み", interruptions);
     return { correct, total, interruptions };
   } finally {
     if (saved !== undefined) process.env.JINRO_LOCAL_LLM = saved;
   }
 }
 module.exports.evaluateReplies = evaluateReplies;
+module.exports.previewReplies = withTable => evaluateReplies(withTable, [preview], "新規");
