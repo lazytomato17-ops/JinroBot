@@ -58,8 +58,10 @@ async function check() {
   for (const [kind, draft] of cases) {
     const start = Date.now();
     const line = await inspectDraft(kind, draft);
-    if (line !== draft) changed++;
-    console.log(kind, Date.now() - start, "ms", line === draft ? "原文" : "言い換え", quoteLine(line));
+    const words = s => s.normalize("NFKC").replace(/[、。?!\s]/gu, "");
+    const adopted = words(line) !== words(draft);
+    if (adopted) changed++;
+    console.log(kind, Date.now() - start, "ms", adopted ? "言い換え" : "原文", quoteLine(line));
   }
   console.log("文意の一致", correct + "/" + questions.length, "言い換えの採用", changed + "/" + cases.length);
   await conversation();

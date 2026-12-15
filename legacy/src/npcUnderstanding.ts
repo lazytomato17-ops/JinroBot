@@ -1,19 +1,29 @@
-// 意図の近い例を探す。固定の例文だけをキャッシュし、質問は保存しない。
+// 判定に使うのは固定の例文だけ。プレイヤーの発言はキャッシュしない。
 const samples = {
-    suspect: ['誰が一番怪しいと思う？', '狼候補を教えて', '今疑ってる相手は？', 'どの人が怪しく見える？', '人狼に見えるやついる？', '誰を疑っているの？'],
-    vote: ['今日は誰に票を入れる？', '投票先もう決めた？', '誰に一票入れるつもり？', '吊るなら誰？'],
-    trust: ['誰なら信じられる？', '味方だと思う人は？', '誰が一番信用できる？', '安心して任せられる相手は？', '現状誰を信用している？'],
-    why: ['どうしてそう思った？', '根拠を教えて', 'その発言の理由は？', 'どうやってその結論になったの？'],
-    other: ['その人を除いたら誰を選ぶ？', '他の候補も挙げて', '二番手はどの人？'],
-    pushback: ['その意見には反対だよ', 'そこはちょっと違うと思う', 'それは納得いかんわ'],
-    outlook: ['今何人いる？', '残りの人数教えて', '今の村の状況は？'],
-    sacrifice: ['身内切りは考えない？', '狼が仲間に投票した可能性は？'],
-    opinion: ['参加者のことどう思う？', '参加者の印象を聞かせて', '参加者をどう見てる？'],
+    suspect: ['誰が一番怪しいと思う？', '狼候補を教えて', '今疑ってる相手は？', 'どの人が怪しく見える？',
+        '人狼に見えるやついる？', '誰を疑っているの？', '信用ならない怪しいやつは誰？', '隠し事してそうなのはどの人？',
+        '警戒してる人は？', '村人のふりをしてる狼を探すなら誰だろう', '話がうさん臭い人いる？', '今一番引っかかる発言をしたのは誰？'],
+    vote: ['今日は誰に票を入れる？', '投票先もう決めた？', '誰に一票入れるつもり？', '吊るなら誰？',
+        '処刑する人を決めて', '村から追放する相手を選ぶなら？', '今投票したら誰にする？', '一人追い出すならどの人？'],
+    trust: ['誰なら信じられる？', '味方だと思う人は？', '誰が一番信用できる？', '安心して任せられる相手は？',
+        '現状誰を信用している？', '同じ陣営の仲間っぽいのは誰？', '村人と見てよさそうな人は？', '一番頼りになる人を選ぶなら？'],
+    why: ['どうしてそう思った？', '根拠を教えて', 'その発言の理由は？', 'どうやってその結論になったの？',
+        '何を見てそう決めたの？', '考えが変わったきっかけを教えて', 'どこが決め手だった？', 'どういう理由でそう言える？'],
+    other: ['その人を除いたら誰を選ぶ？', '他の候補も挙げて', '二番手はどの人？',
+        '他にも疑ってる人いる？', 'その次の候補も教えて', 'その人が違った場合は誰を選ぶ？'],
+    pushback: ['その意見には反対だよ', 'そこはちょっと違うと思う', 'それは納得いかんわ',
+        'その推理には賛成できない', '理屈が変だよ', '決めつけるのは早くない？', '話が飛躍してない？'],
+    outlook: ['今何人いる？', '残りの人数教えて', '今の村の状況は？', '今までの情報を整理しよう', 'ここまでの状況をまとめて'],
+    sacrifice: ['身内切りは考えない？', '狼が仲間に投票した可能性は？', '人狼同士でお互いに票を入れる作戦は？'],
+    opinion: ['参加者のことどう思う？', '参加者の印象を聞かせて', '参加者をどう見てる？', '参加者の動きはどう？'],
     invite: ['聞いてもいい？', 'ちょっと話そうよ'],
     defend: ['君が一番怪しいんだけど', '何か弁解はある？', 'お前が狼じゃないの？'],
-    ignore: ['お腹空いた', '何して遊ぶ？', 'わかったありがとう', '今日は天気がいいね'],
+    ignore: ['お腹空いた', '何して遊ぶ？', 'わかったありがとう', '今日は天気がいいね', '今何時？', '休憩するね',
+        'お風呂行ってくる', '飲み物取ってくる', '明日の予定は？', 'ちょっと待ってて', '通話の調子はどう？', 'もう寝るわ'],
 };
+export type SemanticIntent = Exclude<keyof typeof samples, 'ignore'>;
 type Intent = keyof typeof samples;
+export type Understanding = { intent: Intent } | { alternatives: [SemanticIntent, SemanticIntent] };
 const examples = (Object.keys(samples) as Intent[]).flatMap(intent => samples[intent].map(text => ({ intent, text })));
 let vectors: number[][] | undefined;
 let busy = false;
@@ -37,19 +47,30 @@ async function embed(input: string[], signal: AbortSignal) {
     });
 }
 
-function nearest(query: number[], reference: number[][], hasTopic: boolean) {
-    const scores = new Map<Intent, number>();
+// 言い回し一つへの偶然の一致より、同じ意味の別の例も近いかを重視する。
+function nearest(query: number[], reference: number[][], hasTopic: boolean): Understanding | undefined {
+    const matches = new Map<Intent, number[]>();
     examples.forEach(({ intent }, i) => {
         const cosine = query.reduce((sum, x, j) => sum + x * reference[i][j], 0);
-        scores.set(intent, Math.max(scores.get(intent) ?? -1, cosine));
+        const group = matches.get(intent) ?? [];
+        group.push(cosine);
+        matches.set(intent, group);
     });
-    const [[intent, best], [, second]] = [...scores].sort((a, b) => b[1] - a[1]);
-    if (intent === 'ignore' || best < 0.82 || best - second < 0.008) return;
-    if (!hasTopic && intent === 'other' && best < 0.86) return;
-    return intent;
+    const scores = [...matches].map(([intent, group]) => {
+        const [best, next] = group.sort((a, b) => b - a);
+        return { intent, score: 0.78 * best + 0.22 * next, best };
+    }).sort((a, b) => b.score - a.score);
+    const [first, second] = scores;
+    if (first.best < 0.82 || (!hasTopic && first.intent === 'other' && first.best < 0.86)) return;
+    if (first.intent === 'ignore') return first.score - second.score > 0.006 ? { intent: 'ignore' } : undefined;
+    if (first.score - second.score < 0.006) {
+        if (second.intent === 'ignore' || first.best < 0.845) return;
+        return { alternatives: [first.intent, second.intent] };
+    }
+    return { intent: first.intent };
 }
 
-export async function interpretTurn(text: string, names: string[], hasTopic: boolean) {
+export async function understandTurn(text: string, names: string[], hasTopic: boolean) {
     if (process.env.JINRO_LOCAL_NLU !== '1' || busy || Date.now() < retryAfter) return;
     const normalized = text.normalize('NFKC').toLowerCase();
     if (/https?:|www\./i.test(normalized)) return;
@@ -73,4 +94,9 @@ export async function interpretTurn(text: string, names: string[], hasTopic: boo
     } finally {
         busy = false;
     }
+}
+
+export async function interpretTurn(text: string, names: string[], hasTopic: boolean) {
+    const result = await understandTurn(text, names, hasTopic);
+    if (result && 'intent' in result && result.intent !== 'ignore') return result.intent;
 }
