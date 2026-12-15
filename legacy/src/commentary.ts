@@ -2,8 +2,8 @@ import { localChat } from './localModel';
 
 // 入力はゲーム内の事実から組み立てた匿名の文だけ。質問原文やプレイヤー名は渡さない。
 const instructions = {
-    mvp: '人狼ゲームが終わった。MVPの仲間の活躍を具体的にほめる。指示や助言はしない。',
-    npc: '人狼ゲームの昼の話し合い。相手への質問はそのまま。新しい質問は加えない。',
+    mvp: '対戦後の友達へのほめ言葉。具体的なプレーはそのまま、語尾を少し変えて。',
+    npc: '質問には答えず、質問のまま言い換えて。',
 };
 
 // AIの返答もローカルの文章も、表示時にだけ外側のカギ括弧をそろえる。
@@ -25,17 +25,20 @@ export async function polish(kind: keyof typeof instructions, draft: string, voi
     if (kind === 'npc' && /占|黒|白|村人|村側|人狼|役職/.test(draft)) return draft;
     const limit = Math.min(kind === 'npc' ? 4000 : 6000, remainingMs);
     if (limit < 500) return draft;
-    const prompt = [instructions[kind], voice,
-        '次の台詞を友達との短い会話に合う別の言い方にして。数字や【A】等の記号、意味、質問の数は変えない。出力は「台詞」だけ。',
-        kind === 'mvp' ? '例　最終日まで生き残った！ → 「最後までよく生き残ったね！」'
-            : '例　どうしてそう思った？ → 「どこでそう感じたの？」',
+    const prompt = [
+        '日本語の校正。台詞の意味と長さは保って、自然な話し言葉に少しだけ言い換えて。説明や前置きは不要。',
+        instructions[kind], voice, '数字と記号はそのまま。別の話を付け足さない。',
     ].join('\n');
-    const result = await localChat(prompt, '「' + draft + '」', limit);
+    // 投票予定では宛先を、試合後は最初のプレーを生成時点から固定する。
+    const vote = kind === 'npc' && draft.match(/^今のところ(【[A-O]】に)入れるつもり。$/);
+    const prefix = vote ? vote[1] : kind === 'mvp' ? draft.match(/^.+?[！。](?=.+)/)?.[0] ?? '' : '';
+    const result = await localChat(prompt, '「' + draft + '」', limit, prefix);
     if (!result) return draft;
     const text = result.replace(/^「([^「」]+)」[。]?$/, '$1');
-    if (!text || text.length < 9 || text.length > 85 || /[\r\n@<>`*_#「」]|https?:|NPC|MVP|運命|闇を|神業|伝説|覚醒|確定|絶対|無能|バカ|馬鹿/i.test(text)
-        || /ておいて|なさい|黒の手|すべき|ましょう|と良い|といいよ|ください|はずだ|おすすめ/.test(text)
-        || (draft.includes('入れるつもり') && !/入れる(?:つもり|よ|予定)|にしようと思/.test(text))
+    if (!text || text.length < 9 || text.length > Math.min(85, draft.length + 10) || /[\r\n@<>`*_#「」]|https?:|NPC|MVP|運命|闇を|神業|伝説|覚醒|確定|絶対|無能|バカ|馬鹿/i.test(text)
+        || /戦略|戦術|昼の話|プレー|セリフ|台詞|校正|言い換え|ておいて|なさい|黒の手|すべき|ましょう|と良い|といいよ|ください|はずだ|おすすめ/.test(text)
+        || (draft.includes('入れるつもり') &&
+            !/^(?:今は|今なら|今のところ、?|今のところは|今日は|自分は|今回は)?【[A-O]】(?:さん)?に(?:入れる(?:つもり|よ|予定)|しようと思ってる)(?:だよ|だ|です|よ|かな|ね|なんだ)?[。!！]?$/.test(text))
         || (/聞きたい|聞いておきたい/.test(draft) && !/聞きたい|聞いておきたい/.test(text))
         || !/[ぁ-ん]/.test(text) || facts(text) !== facts(draft)
         || (text.match(/[?？]/g)?.length ?? 0) !== (draft.match(/[?？]/g)?.length ?? 0)

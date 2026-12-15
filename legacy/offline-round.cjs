@@ -310,7 +310,7 @@ test("local model sees public anonymous drafts only and bad responses keep the o
   assert.equal(await polish("npc", claim), claim);
   assert.equal(calls.length, 2);
   const draft = "今のところ【A】に入れるつもり。";
-  for (text of ["@everyone 【A】に入れよう。", "【A】の白は信じてるよ。", "今のところ【B】に入れるよ。", "【A】に入れると良い。", "【A】に入るようですね。", "【A】に入れるよ。村側だよ。", "【A】に入れるよ。君は？"]) {
+  for (text of ["@everyone 【A】に入れよう。", "【A】の白は信じてるよ。", "今のところ【B】に入れるよ。", "【A】に入れると良い。", "【A】に入るようですね。", "【A】に入れるよ。村側だよ。", "【A】に入れるよ。君は？", "【A】に入れるつもりはない。", "いや、やっぱり【A】に入れるよ。", ""]) {
     assert.equal(await polish("npc", draft), draft);
   }
   const reason = "昨日の票だよ。自分のどこが怪しかったのか、理由を聞いておきたい。";
@@ -955,6 +955,8 @@ test("talking about possible bussing does not disclose anonymous votes or a priv
 
 test("optional local understanding sees a masked turn and can only select a fixed response type", async t => {
   const game = npcTable();
+  const clock = Date.now() - 60000;
+  t.mock.method(Date, "now", () => clock);
   game.players[0].name = "はるき";
   game.chatLog.push({ id: "c", day: 2, content: "private-history" });
   game.evidence.push(publicDivination("b", "d", true));
@@ -980,16 +982,15 @@ test("optional local understanding sees a masked turn and can only select a fixe
   const userText = sent[0][0];
   assert.match(userText, /行き先/);
   assert.doesNotMatch(userText, /はるき|npc1|private-history|占い師|人狼|黒/);
-  const clock = Date.now();
-  t.mock.method(Date, "now", () => clock - 60000);
+  await ask(game, "NPC1、https://example.com/を見て");
+  assert.equal(sent.length, 1);
   invalid = true;
   const fallback = await ask(game, "NPC1、NPC2の挙動、妙に引っかかるなあ");
   assert.doesNotMatch(fallback.content, /@everyone|黒だよ/);
   assert.match(fallback.content, /NPC2/);
   assert.equal(sent.length, 2);
   assert.equal(sent[1].length, 1);
-  await ask(game, "NPC1、https://example.com/を見て");
-  assert.equal(sent.length, 2);
+
   assert.equal(getNpcVoteTarget(game.players[1], game).targetId, "d");
 });
 
@@ -1021,4 +1022,29 @@ test("a missing local model falls back to the public topic and backs off", async
   assert.match((await ask(game, "NPC1、NPC3の挙動が微妙すぎん？")).content, /NPC4.*NPC3.*白/);
   assert.match((await ask(game, "なんで？")).content, /NPC4.*白/);
   assert.equal(globalThis.fetch.mock.calls.length, 1);
+});
+
+test("generation skips busy requests, backs off on failure and recovers", async t => {
+  const { polish } = require("./dist/legacy/src/commentary.js");
+  const draft = "今のところ【A】に入れるつもり。";
+  const changed = "今は【A】にしようと思ってる。";
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let fail;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (!fail) return new Promise((_, reject) => { fail = reject; });
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: changed } }] });
+  });
+  process.env.JINRO_LOCAL_LLM = "1";
+  t.after(() => { delete process.env.JINRO_LOCAL_LLM; });
+  const first = polish("npc", draft);
+  assert.equal(await polish("npc", draft), draft);
+  fail(Error("offline"));
+  assert.equal(await first, draft);
+  now += 29000;
+  assert.equal(await polish("npc", draft), draft);
+  assert.equal(globalThis.fetch.mock.calls.length, 1);
+  now += 1001;
+  assert.equal(await polish("npc", draft), changed);
+  assert.equal(globalThis.fetch.mock.calls.length, 2);
 });
