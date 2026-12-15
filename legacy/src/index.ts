@@ -62,7 +62,7 @@ http.createServer(async (req, res) => {
     const ready = startupReady && client.isReady();
     res.writeHead(ready ? 200 : 503, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(ready ? 'JinroBot legacy 33011bd / rating b2c12fa ready' : 'JinroBot starting');
-}).listen(port, () => console.log(`🌐 ヘルスチェックサーバーがポート ${port} で起動しました！`));
+}).listen(Number(port), process.env.JINRO_HOME === '1' ? '127.0.0.1' : undefined, () => console.log(`🌐 ヘルスチェックサーバーがポート ${port} で起動しました！`));
 
 process.on('unhandledRejection', r => console.error('🚨 UnhandledRejection:', r));
 process.on('uncaughtException',  e => console.error('🚨 UncaughtException:', e));
@@ -97,6 +97,7 @@ client.once('ready', async () => {
         console.log('[legacy 33011bd / rating b2c12fa] Discord commands and existing rating storage ready');
     } catch (error) {
         console.error('[legacy 33011bd] startup failed:', error);
+        if (process.env.JINRO_HOME === '1') process.exit(1);
     }
 });
 client.on('messageCreate', async (message) => {
@@ -356,4 +357,7 @@ client.on('interactionCreate', async (interaction: Interaction) => {
 });
 
 console.log("🚀 ボットを起動中...");
-client.login(process.env.DISCORD_TOKEN).catch(console.error);
+client.login(process.env.DISCORD_TOKEN).catch(error => {
+    console.error(error);
+    if (process.env.JINRO_HOME === '1') process.exit(1);
+});

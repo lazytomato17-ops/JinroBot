@@ -1,14 +1,32 @@
 // Only synthetic lines. No Discord connection, game history or credentials.
 const { polish, quoteLine } = require("./dist/legacy/src/commentary.js");
-process.env.JINRO_LOCAL_LLM = "1";
+const { interpretTurn } = require("./dist/legacy/src/npcUnderstanding.js");
 
 async function check() {
+  process.env.JINRO_LOCAL_LLM = "1";
+  process.env.JINRO_LOCAL_NLU = "1";
+  const questions = [
+    ["誰に投票するつもり？", "vote"],
+    ["一番疑っているのは誰？", "suspect"],
+    ["さっきの発言の理由を教えて", "why"],
+    ["今、誰を信用してる？", "trust"],
+  ];
+  let correct = 0;
+  for (const [question, expected] of questions) {
+    const start = Date.now();
+    const intent = await interpretTurn(question, [], expected === "why");
+    if (expected === intent) correct++;
+    console.log("文意", Date.now() - start, "ms", question, intent, "期待値", expected);
+  }
   const cases = [
     ["npc", "今のところ【B】に入れるつもり。"],
     ["npc", "どの発言が引っかかった？ 理由を聞かせてほしい。"],
     ["npc", "よろしく。もう気になる人いる？"],
+    ["npc", "うん、聞くよ。どうした？"],
+    ["npc", "いるよ。今のところ誰を疑ってる？"],
     ["mvp", "2日目の黒出し、あれは大きかった！ 村に手がかりを残したね。"],
     ["mvp", "2回も護衛に成功！ 3日目も襲撃先を読み切ったね。"],
+    ["mvp", "そこで黒を引くのか！ 占い先の選び方がうまかったね。"],
   ];
   let changed = 0;
   for (const [kind, draft] of cases) {
@@ -17,7 +35,9 @@ async function check() {
     if (line !== draft) changed++;
     console.log(kind, Date.now() - start, "ms", line === draft ? "原文" : "言い換え", quoteLine(line));
   }
-  console.log(`言い換えを採用した件数　${changed}/${cases.length}`);
-  if (!changed) process.exitCode = 1;
+  console.log("文意の一致", correct + "/" + questions.length, "言い換えの採用", changed + "/" + cases.length);
+  if (!changed || !correct) throw new Error("文意の一致か言い換えの採用が0件です。接続先・応答時間・出力を確認してください。");
 }
-check().catch(error => { console.error(error); process.exitCode = 1; });
+
+module.exports = { check };
+if (require.main === module) check().catch(error => { console.error(error.message); process.exitCode = 1; });
